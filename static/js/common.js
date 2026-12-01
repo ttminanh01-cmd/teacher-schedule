@@ -179,6 +179,7 @@ function dataTable(container, rows, columns, { pageSize = 20, empty = 'Chưa có
     ${pages > 1 ? `<div class="pager"><span>${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, rows.length)} / ${rows.length}</span>
       <span class="actions"><button class="btn btn-sm" data-p="-1" ${page === 1 ? 'disabled' : ''}>${icon('chevL')}</button>
       <button class="btn btn-sm" data-p="1" ${page === pages ? 'disabled' : ''}>${icon('chevR')}</button></span></div>` : ''}`;
+    if (typeof loadAuthImages === 'function') loadAuthImages(container);  // ảnh đính kèm cần token (pip.js)
   };
   container.onclick = e => { const b = e.target.closest('[data-p]'); if (b) { page += +b.dataset.p; paint(); } };
   paint();

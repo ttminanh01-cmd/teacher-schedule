@@ -476,7 +476,7 @@ def compute_salary(con, user_id: int, ym: str) -> dict:
         base += round(mins / 60 * (s["hourly_rate"] or 0))
     adj = row(con.execute("SELECT * FROM salaries WHERE user_id=? AND ym=?", (user_id, ym))) or {}
     bonus, deduction = adj.get("bonus", 0), adj.get("deduction", 0)
-    qc = rows(con.execute("SELECT * FROM qc_errors WHERE user_id=? AND ym=? ORDER BY date", (user_id, ym)))
+    qc = qc_attach_images(con, rows(con.execute("SELECT * FROM qc_errors WHERE user_id=? AND ym=? ORDER BY date", (user_id, ym))))
     qc_fine = sum(e["amount"] for e in qc)
     return {"ym": ym, "shifts": len(sched), "hours": round(minutes / 60, 2), "base": base,
             "qc_fine": qc_fine, "qc_count": len(qc), "qc": qc,
@@ -498,9 +498,9 @@ def my_salary(ym: str, u=Depends(current_user), con=Depends(get_con)):
 
 @app.get("/api/ctv/qc")
 def my_qc(u=Depends(current_user), con=Depends(get_con)):
-    return rows(con.execute("SELECT q.*, (SELECT COUNT(*) FROM qc_comments c WHERE c.qc_id=q.id) AS replies, "
+    return qc_attach_images(con, rows(con.execute("SELECT q.*, (SELECT COUNT(*) FROM qc_comments c WHERE c.qc_id=q.id) AS replies, "
                             "CASE WHEN q.last_admin_at IS NOT NULL AND (q.ctv_seen_at IS NULL OR q.last_admin_at > q.ctv_seen_at) THEN 1 ELSE 0 END AS unread "
-                            "FROM qc_errors q WHERE q.user_id=? ORDER BY q.date DESC, q.id DESC", (u["id"],)))
+                            "FROM qc_errors q WHERE q.user_id=? ORDER BY q.date DESC, q.id DESC", (u["id"],))))
 
 
 @app.get("/api/ctv/history")
@@ -1396,8 +1396,34 @@ QC_UNREAD_CTV = "q.last_admin_at IS NOT NULL AND (q.ctv_seen_at IS NULL OR q.las
 @app.get("/api/admin/qc")
 def admin_qc(ym: str | None = None, u=Depends(admin_user), con=Depends(get_con)):
     if ym:
-        return rows(con.execute(QC_SQL + " WHERE q.ym=? ORDER BY q.date DESC, q.id DESC", (ym,)))
-    return rows(con.execute(QC_SQL + " ORDER BY q.date DESC, q.id DESC LIMIT 1000"))
+        return qc_attach_images(con, rows(con.execute(QC_SQL + " WHERE q.ym=? ORDER BY q.date DESC, q.id DESC", (ym,))))
+    return qc_attach_images(con, rows(con.execute(QC_SQL + " ORDER BY q.date DESC, q.id DESC LIMIT 1000")))
+
+
+def qc_attach_images(con, qcs: list) -> list:
+    """Ảnh đính kèm của chính lỗi QC (qc_images.comment_id = 0; ảnh của phản hồi có comment_id thật)."""
+    ids = [q["id"] for q in qcs]
+    imgs = {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        for r in con.execute(f"SELECT id, qc_id FROM qc_images WHERE comment_id=0 AND qc_id IN ({','.join('?' * len(part))}) ORDER BY id", part).fetchall():
+            imgs.setdefault(r[1], []).append(r[0])
+    for q in qcs:
+        q["images"] = imgs.get(q["id"], [])
+        q["schedule_ids"] = [int(x) for x in (q.get("schedule_ids") or "").split(",") if x]
+    return qcs
+
+
+@app.get("/api/admin/qc/shifts")
+def admin_qc_shifts(user_id: int, day: str, u=Depends(admin_user), con=Depends(get_con)):
+    """Ca của nhân sự quanh ngày ghi lỗi (35 ngày trước → 7 ngày sau, không quá hôm nay) để chọn ca bị lỗi."""
+    d = date.fromisoformat(day)
+    end = max(min(d + timedelta(days=7), date.today()), d).isoformat()
+    shifts = rows(con.execute(SCHED_SQL + " WHERE s.user_id=? AND s.date BETWEEN ? AND ? ORDER BY s.date DESC, s.start DESC",
+                              (user_id, (d - timedelta(days=35)).isoformat(), end)))
+    for x in shifts:
+        x["label"] = pip_shift_label(x)
+    return shifts
 
 
 def qc_person(con, u, text: str) -> int:
@@ -1430,14 +1456,30 @@ def save_qc(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con))
     if not uid or not d:
         err("Vui lòng chọn nhân sự và ngày ghi lỗi")
     ym = (body.get("ym") or d[:7]).strip()
+    sids = [int(x) for x in (body.get("schedule_ids") or [])]
+    shifts = rows(con.execute(SCHED_SQL + f" WHERE s.id IN ({','.join('?' * len(sids))}) AND s.user_id=? ORDER BY s.date, s.start",
+                              (*sids, int(uid)))) if sids else []
     vals = (int(uid), ym, d, body.get("ticket", "").strip(), body.get("error", "").strip(), body.get("note", "").strip(),
-            body.get("penalty", "").strip(), int(body.get("amount") or 0), body.get("category", "").strip())
+            body.get("penalty", "").strip(), int(body.get("amount") or 0), body.get("category", "").strip(),
+            ",".join(str(x["id"]) for x in shifts), "\n".join(pip_shift_label(x) for x in shifts))
     if body.get("id"):
-        con.execute("UPDATE qc_errors SET user_id=?, ym=?, date=?, ticket=?, error=?, note=?, penalty=?, amount=?, category=? WHERE id=?",
-                    (*vals, body["id"]))
+        qid = int(body["id"])
+        con.execute("UPDATE qc_errors SET user_id=?, ym=?, date=?, ticket=?, error=?, note=?, penalty=?, amount=?, category=?, schedule_ids=?, shifts_text=? WHERE id=?",
+                    (*vals, qid))
+        keep = {int(x) for x in (body.get("keep_images") or [])}
+        for (iid,) in con.execute("SELECT id FROM qc_images WHERE qc_id=? AND comment_id=0", (qid,)).fetchall():
+            if iid not in keep:
+                con.execute("DELETE FROM qc_images WHERE id=?", (iid,))
     else:
-        con.execute("INSERT INTO qc_errors(user_id, ym, date, ticket, error, note, penalty, amount, category, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (*vals, now_str()))
+        qid = con.execute("INSERT INTO qc_errors(user_id, ym, date, ticket, error, note, penalty, amount, category, schedule_ids, shifts_text, created_at) "
+                          "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (*vals, now_str())).lastrowid
+    for x in [x for x in (body.get("images") or []) if isinstance(x, str)][:8]:
+        m = re.match(r"data:(image/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$", x)
+        if not m:
+            err("Ảnh không hợp lệ")
+        if len(m.group(2)) > PIP_MAX_IMG:
+            err("Ảnh quá lớn (tối đa ~650KB/ảnh)")
+        con.execute("INSERT INTO qc_images(qc_id, comment_id, mime, data, created_at) VALUES (?,?,?,?,?)", (qid, 0, m.group(1), m.group(2), now_str()))
     name = con.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()[0]
     log(con, u, f"{'Sửa' if body.get('id') else 'Ghi'} lỗi QC cho {name} ({vals[7]:,}đ)")
     return {"ok": True}
@@ -1720,6 +1762,7 @@ def qc_thread(qid: int, u=Depends(current_user), con=Depends(get_con)):
     imgs = rows(con.execute("SELECT id, comment_id FROM qc_images WHERE qc_id=? ORDER BY id", (qid,)))
     for c in coms:
         c["images"] = [i["id"] for i in imgs if i["comment_id"] == c["id"]]
+    q["images"] = [i["id"] for i in imgs if not i["comment_id"]]
     if not u["view_by"]:
         col = "ctv_seen_at" if q["user_id"] == u["id"] else "admin_seen_at"
         con.execute(f"UPDATE qc_errors SET {col}=? WHERE id=?", (now_str(), qid))

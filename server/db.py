@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS qc_errors (
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), ym TEXT NOT NULL, date TEXT NOT NULL,
   ticket TEXT DEFAULT '', error TEXT DEFAULT '', note TEXT DEFAULT '', penalty TEXT DEFAULT '',
-  amount INTEGER NOT NULL DEFAULT 0, category TEXT DEFAULT '', created_at TEXT NOT NULL);
+  amount INTEGER NOT NULL DEFAULT 0, category TEXT DEFAULT '', created_at TEXT NOT NULL,
+  schedule_ids TEXT DEFAULT '', shifts_text TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS ix_qc_ym ON qc_errors(ym, user_id);
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT DEFAULT '', created_at TEXT NOT NULL);
@@ -149,6 +150,9 @@ def migrate(con):
     for c in ("last_ctv_at", "last_admin_at", "ctv_seen_at", "admin_seen_at"):  # phản hồi lỗi QC: dấu "mới" cho 2 phía
         if c not in qcols:
             con.execute(f"ALTER TABLE qc_errors ADD COLUMN {c} TEXT")
+    for c in ("schedule_ids", "shifts_text"):  # lỗi QC gắn với ca CTV làm (như nhận xét QC CTV)
+        if c not in qcols:
+            con.execute(f"ALTER TABLE qc_errors ADD COLUMN {c} TEXT DEFAULT ''")
     if "viewer_id" not in {r[1] for r in con.execute("PRAGMA table_info(sessions)")}:
         con.execute("ALTER TABLE sessions ADD COLUMN viewer_id INTEGER")  # phiên "xem như CTV" do admin mở (chỉ xem)
     if "must_change_pw" not in {r[1] for r in con.execute("PRAGMA table_info(users)")}:

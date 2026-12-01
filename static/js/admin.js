@@ -1036,9 +1036,9 @@ async function aQC(v) {
       <div class="stat"><div class="label">CTV bị ghi lỗi</div><div class="value">${new Set(rows.map(r => r.user_id)).size}</div></div>
       <div class="stat"><div class="label">Tổng tiền phạt</div><div class="value accent">${money(total)}</div></div>`;
     dataTable($('#body'), list, [
-      { label: 'Ngày', render: r => `<span class="nowrap">${fmtDate(r.date)}</span>` },
+      { label: 'Ngày / Ca', render: r => `<span class="nowrap">${fmtDate(r.date)}</span>${qcShiftsCell(r)}` },
       { label: 'CTV', render: r => `<b>${esc(r.username)}</b><br><span class="small muted">${esc(r.name)}</span>` },
-      { label: 'Lỗi', render: r => `<div style="white-space:pre-wrap;max-width:460px">${esc(r.error || '—')}</div>${r.note ? `<div class="small muted" style="white-space:pre-wrap;margin-top:4px">${esc(r.note)}</div>` : ''}` },
+      { label: 'Lỗi', render: r => `<div style="white-space:pre-wrap;max-width:460px">${esc(r.error || '—')}</div>${r.note ? `<div class="small muted" style="white-space:pre-wrap;margin-top:4px">${esc(r.note)}</div>` : ''}${qcImgs(r)}` },
       { label: 'Hình thức', render: r => `${esc(r.penalty || '')}${r.category ? `<br><span class="badge">${esc(r.category)}</span>` : ''}` },
       { label: 'Ticket', render: r => /^https?:/.test(r.ticket || '') ? `<a href="${esc(r.ticket)}" target="_blank" rel="noopener">Mở</a>` : esc(r.ticket || '—') },
       { label: 'Tiền phạt', cls: 'right mono', render: r => r.amount ? `<span class="minus">−${money(r.amount)}</span>` : '<span class="muted">0</span>' },
@@ -1057,7 +1057,10 @@ async function aQC(v) {
           ${users.slice().sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0)).map(u => `<option value="${u.id}" ${r && r.user_id === u.id ? 'selected' : ''}>${esc(u.username)} · ${esc(u.name)}${u.role === 'admin' ? ' (quản trị)' : ''}${u.active ? '' : ' (không hoạt động)'}</option>`).join('')}</select></div>
         <div class="form-row"><div class="field"><label>Ngày ghi lỗi</label><input class="input" type="date" name="date" value="${(r && r.date) || todayStr()}" required></div>
           <div class="field"><label>Tính vào lương tháng</label><input class="input" type="month" name="ym" value="${(r && r.ym) || ym}" required></div></div></div>
-      <div class="field"><label>Lỗi</label><textarea class="input" name="error" rows="3" required>${esc((r && r.error) || '')}</textarea></div>
+      <div class="field"><label>Ca CTV làm <span class="muted small">(chọn 1 hoặc nhiều ca bị lỗi; bỏ trống nếu không gắn ca)</span></label>
+        <div id="qf-shifts"><div class="small muted">Chọn nhân sự để hiện danh sách ca.</div></div></div>
+      <div class="field"><label>Lỗi</label><textarea class="input" name="error" rows="3" required placeholder="Mô tả lỗi… (dán ảnh chụp màn hình bằng Ctrl+V)">${esc((r && r.error) || '')}</textarea>
+        <div id="qf-img"></div></div>
       <div class="field"><label>Ghi chú</label><textarea class="input" name="note" rows="2">${esc((r && r.note) || '')}</textarea></div>
       <div class="field"><label>Link ticket</label><input class="input" name="ticket" value="${esc((r && r.ticket) || '')}" placeholder="https://crm…"></div>
       <div class="field"><label>Hình thức phạt (chọn nhanh)</label><div class="seg" id="qf-presets">${QC_PRESETS.map((p, i) => `<button type="button" data-p="${i}">${p.label}</button>`).join('')}</div></div>
@@ -1076,13 +1079,46 @@ async function aQC(v) {
         $$('#qf-presets button', el).forEach(x => x.classList.toggle('active', x === b));
       };
       searchSelect(f.user_id, { placeholder: 'Gõ tên / username để tìm, chưa có thì gõ để thêm…', allowNew: true });
+      const pb = imagePaste($('#qf-img', el), f.error, r ? r.images || [] : []);
+      /* chọn ca: tải ca của nhân sự quanh ngày ghi lỗi, giữ các ca đã tick khi đổi ngày */
+      const box = $('#qf-shifts', el);
+      let sel = new Set(r ? r.schedule_ids || [] : []), seq = 0, loadedKey = '';
+      box.onchange = e => {
+        const c = e.target.closest('input[name=sid]'); if (!c) return;
+        c.checked ? sel.add(+c.value) : sel.delete(+c.value);
+        if (c.checked && c.dataset.date) f.date.value = c.dataset.date;  // ngày ghi lỗi = ngày của ca vừa chọn
+      };
+      const loadShifts = async () => {
+        const uid = +f.user_id.value, day = f.date.value;
+        if (!uid || !day) { box.innerHTML = `<div class="small muted">${f.user_id.value === '__new__' ? 'Nhân sự mới chưa có ca nào.' : 'Chọn nhân sự để hiện danh sách ca.'}</div>`; loadedKey = ''; return; }
+        const key = `${uid}|${day}`; if (key === loadedKey) return;
+        const my = ++seq; box.innerHTML = loading(1);
+        try {
+          const list = await api('/admin/qc/shifts', { query: { user_id: uid, day } });
+          if (my !== seq) return;
+          loadedKey = key;
+          const ids = new Set(list.map(x => x.id));
+          sel = new Set([...sel].filter(x => ids.has(x)));
+          box.innerHTML = list.length ? `<div class="pip-shift-list">${list.map(x => `<label><input type="checkbox" name="sid" value="${x.id}" data-date="${x.date}" ${sel.has(x.id) ? 'checked' : ''}>
+              <span>${esc(x.label)}</span>${x.position ? `<span class="small muted">${esc(x.position)}</span>` : ''}</label>`).join('')}</div>`
+            : '<div class="small muted">Không có ca nào trong 35 ngày trước ngày ghi lỗi.</div>';
+        } catch (e) { if (my === seq) box.innerHTML = `<div class="small muted">${esc(e.message)}</div>`; }
+      };
+      f.user_id.addEventListener('change', () => { sel = new Set(); loadShifts(); });
+      let dt; f.date.addEventListener('change', () => { clearTimeout(dt); dt = setTimeout(() => {
+        // chỉ tải lại khi ngày mới nằm ngoài khoảng đang hiện
+        const shown = $$('input[name=sid]', box).map(x => x.dataset.date);
+        if (!shown.includes(f.date.value)) loadShifts();
+      }, 250); });
+      loadShifts();
       f.onsubmit = e => {
         e.preventDefault();
         run(e.submitter, async () => {
           if (!f.user_id.value) throw new Error('Vui lòng chọn nhân sự trong danh sách gợi ý (hoặc gõ tên rồi chọn “Thêm mới”)');
           const isNew = f.user_id.value === '__new__';
           await api('/admin/qc', { method: 'POST', body: { id: r && r.id, user_id: isNew ? null : +f.user_id.value, new_name: isNew ? f.user_id.dataset.newName : '', date: f.date.value, ym: f.ym.value,
-            error: f.error.value, note: f.note.value, ticket: f.ticket.value, penalty: f.penalty.value, amount: +f.amount.value, category: f.category.value } });
+            error: f.error.value, note: f.note.value, ticket: f.ticket.value, penalty: f.penalty.value, amount: +f.amount.value, category: f.category.value,
+            schedule_ids: [...sel], images: pb.images(), keep_images: pb.keep() } });
           close(); toast(isNew ? 'Đã lưu lỗi QC và thêm nhân sự mới' : 'Đã lưu lỗi QC'); if (isNew) users = []; load();
         });
       };

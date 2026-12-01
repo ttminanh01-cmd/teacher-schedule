@@ -135,6 +135,14 @@ const qcReplyCell = r => r.replies || r.unread
   ? `<button class="btn btn-sm ${r.unread ? 'btn-reply-new' : ''}" data-thread="${r.id}">${icon('message')} ${r.replies}${r.unread ? ' · mới' : ''}</button>`
   : `<button class="btn btn-sm btn-ghost" data-thread="${r.id}">${icon('message')} ${App.config.role === 'admin' ? '—' : 'Phản hồi'}</button>`;
 
+/* ca CTV làm + ảnh đính kèm của 1 lỗi QC (hiển thị trong bảng) */
+const qcShiftsCell = r => (r.shifts_text || '').split('\n').filter(Boolean)
+  .map(t => `<div class="small muted nowrap" title="Ca bị ghi lỗi">${icon('calendar')} ${esc(t.split(' · ').slice(1).join(' · ') || t)}</div>`).join('');
+const qcShiftsFull = r => { const l = (r.shifts_text || '').split('\n').filter(Boolean);
+  return l.length ? `<div class="pip-shifts">${l.map(s => { const [d, ...rest] = s.split(' · ');
+    return `<span class="pip-shift">${icon('calendar')}<b>${esc(d)}</b>${rest.length ? `<span>${esc(rest.join(' · '))}</span>` : ''}</span>`; }).join('')}</div>` : ''; };
+const qcImgs = r => pipImgs((r.images || []).map(i => 'qc:' + i));
+
 function qcThreadModal(qid, onChange) {
   const viewOnly = !!(App.user && App.user.view_as);
   const m = modal({ title: 'Phản hồi lỗi QC', wide: true, body: `<div id="qct">${loading(2)}</div>` });
@@ -143,7 +151,8 @@ function qcThreadModal(qid, onChange) {
     const d = await api(`/qc/${qid}/thread`), q = d.qc, mine = q.user_id === App.user.id;
     box.innerHTML = `<div class="qc-sum">
         <div class="small muted">${fmtDate(q.date)} · ${esc(q.username)} · ${esc(q.name)}${q.category ? ` · <span class="badge">${esc(q.category)}</span>` : ''}</div>
-        <div class="pip-text" style="font-weight:500">${esc(q.error || '—')}</div>
+        ${qcShiftsFull(q)}
+        <div class="pip-text" style="font-weight:500">${esc(q.error || '—')}</div>${qcImgs(q)}
         ${q.note ? `<div class="small muted pip-text">${esc(q.note)}</div>` : ''}
         <div class="small">${q.penalty ? esc(q.penalty) + ' · ' : ''}${q.amount ? `<span class="minus">−${money(q.amount)}</span>` : 'Nhắc nhở'}
           ${/^https?:/.test(q.ticket || '') ? ` · <a href="${esc(q.ticket)}" target="_blank" rel="noopener">Mở ticket</a>` : ''}</div></div>
