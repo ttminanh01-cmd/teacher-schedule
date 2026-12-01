@@ -981,16 +981,29 @@ async function aSalary(v) {
   $('#view').onclick = e => { const b = e.target.closest('[data-v]'); if (b) setView(b.dataset.v); };
   $('#person').onchange = e => { personId = +e.target.value; viewPerson(); };
   $('#exp').onclick = () => {
-    /* Tổng hợp tháng / EST: đúng 5 cột Mã CTV | Họ tên | CCCD | Tổng giờ | Thù lao (thù lao = thực nhận) */
+    /* Tổng hợp tháng / EST: xuất đủ cột như bảng trên portal, kèm thưởng / phạt (thù lao = thực nhận) */
     const info = id => users.find(x => x.id === id) || {};
-    const pay = (file, list) => downloadCSV(file, ['Mã CTV', 'Họ tên', 'CCCD', 'Tổng giờ', 'Thù lao'],
-      list.map(r => { const x = info(r.id); return [x.code || '', r.name, x.cccd ? `="${x.cccd}"` : '', r.hours, r.total]; }));
-    if (view === 'est' && est) return pay(`est-luong-${ym}.csv`, est.rows);
+    const who = r => { const x = info(r.id); return [x.code || '', r.username || x.username || '', r.name, x.cccd ? `="${x.cccd}"` : '']; };
+    const pay = (file, list) => downloadCSV(file,
+      ['Mã CTV', 'Username', 'Họ tên', 'CCCD', 'Số ca', 'Tổng giờ', 'Lương giờ', 'Lương CTV gọi / thưởng', 'Phạt QC', 'Số lỗi QC', 'Khấu trừ', 'Thù lao'],
+      list.map(r => [...who(r), r.shifts, r.hours, r.base, r.bonus || 0, r.qc_fine || 0, r.qc_count || 0, r.deduction || 0, r.total]));
+    if (view === 'est' && est) return downloadCSV(`est-luong-${ym}.csv`,
+      ['Mã CTV', 'Username', 'Họ tên', 'CCCD', 'Số ca', 'Tổng giờ', 'Đã duyệt (giờ)', 'Đã duyệt (tiền)', 'Chờ duyệt (giờ)', 'Chờ duyệt (tiền)',
+       'Chưa tới ngày (giờ)', 'Chưa tới ngày (tiền)', 'Lương giờ dự kiến', 'Lương CTV gọi / thưởng', 'Phạt QC', 'Khấu trừ', 'EST thực nhận'],
+      est.rows.map(r => [...who(r), r.shifts, r.hours, r.done_h, r.done, r.wait_h, r.wait, r.next_h, r.next, r.amount, r.bonus || 0, r.qc_fine || 0, r.deduction || 0, r.total]));
     if (view === 'day') return downloadCSV(`luong-theo-ngay-${ym}.csv`, ['Ngày', 'Thứ', 'Số ca', 'Số người', 'Giờ đã duyệt', 'Lương giờ', 'Ca chờ duyệt'],
       daily.map(d => [fmtDate(d.date), dowOf(d.date), d.shifts, d.people, d.hours, d.amount, d.pending]));
     if (view === 'person' && person) return downloadCSV(`luong-${person.user.username}-${ym}.csv`, ['Ngày', 'Ca', 'Giờ', 'Vị trí', 'Số giờ', 'Thành tiền', 'Trạng thái', 'Ghi chú'],
       [...person.rows.map(r => [fmtDate(r.date), r.shift_name, `${r.start}-${r.end}`, r.position, hoursOf(r), Math.round(hoursOf(r) * (r.hourly_rate || 0)), 'Đã duyệt', r.note]),
-       ...person.pending_rows.map(r => [fmtDate(r.date), r.shift_name, `${r.start}-${r.end}`, r.position, hoursOf(r), 0, 'Chờ duyệt', r.note])]);
+       ...person.pending_rows.map(r => [fmtDate(r.date), r.shift_name, `${r.start}-${r.end}`, r.position, hoursOf(r), 0, 'Chờ duyệt', r.note]),
+       [], ['TỔNG HỢP'],
+       [`Lương theo giờ (${person.hours} giờ)`, '', '', '', '', person.base],
+       ['Lương CTV gọi / thưởng', '', '', '', '', person.bonus || 0],
+       [`Phạt lỗi QC (${person.qc_count} lỗi)`, '', '', '', '', -(person.qc_fine || 0)],
+       ['Khấu trừ khác', '', '', '', '', -(person.deduction || 0)],
+       ['Thực nhận', '', '', '', '', person.total, '', person.note || ''],
+       ...(person.qc.length ? [[], ['LỖI QC TRONG KỲ'], ['Ngày', 'Lỗi', 'Hình thức', '', '', 'Tiền phạt'],
+         ...person.qc.map(q => [fmtDate(q.date), q.error || '', q.penalty || '', '', '', q.amount ? -q.amount : 'Nhắc nhở'])] : [])]);
     data && pay(`bang-luong-${ym}.csv`, data.rows);
   };
   load();
