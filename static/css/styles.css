@@ -735,3 +735,22 @@ body.ro-page [data-edit-s] { pointer-events: none; }
 .hb-pending { display: flex; gap: 8px; align-items: center; font-size: 13px; padding: 8px 12px; margin-bottom: 8px; border-radius: var(--radius); background: var(--accent-soft); color: var(--accent); }
 .hb-pending.warn { background: rgba(217, 119, 6, .12); color: #b45309; }
 .hb-pending .ico, .hb-pending svg { flex: none; }
+
+/* ---------- Điện thoại: bảng → thẻ (mỗi dòng 1 khối "tên cột: giá trị"), không phải kéo ngang ---------- */
+@media (max-width: 700px) {
+  .rtable thead { display: none; }
+  .rtable, .rtable tbody, .rtable tr { display: block; width: 100%; }
+  .rtable tr { padding: 10px 14px; border-bottom: 1px solid var(--border); }
+  .rtable tr:last-child { border-bottom: 0; }
+  .table.rtable td, .hb-table.rtable td { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 10px; align-items: start;
+    padding: 5px 0; border: 0; min-width: 0 !important; text-align: left; white-space: normal; }
+  .rtable td::before { content: attr(data-label); color: var(--muted); font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+  .rtable td[data-label=""] { grid-template-columns: minmax(0, 1fr); }
+  .rtable td[data-label=""]::before { display: none; }
+  .rtable td:empty { display: none; }
+  .rtable td.hb-ed { display: block; text-align: right; padding: 0; margin-bottom: -28px; }
+  .rtable .actions { justify-content: flex-start; flex-wrap: wrap; }
+  .rtable tbody tr:hover td { background: transparent; }
+  .hb-wrap { max-height: none; }
+  .hb-copy { margin-left: 0; }
+}

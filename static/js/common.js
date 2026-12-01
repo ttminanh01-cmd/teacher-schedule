@@ -172,9 +172,9 @@ function dataTable(container, rows, columns, { pageSize = 20, empty = 'Chưa có
   const paint = () => {
     if (!rows.length) { container.innerHTML = emptyState(empty); return; }
     const slice = rows.slice((page - 1) * pageSize, page * pageSize);
-    container.innerHTML = `<div class="table-wrap"><table class="table">
+    container.innerHTML = `<div class="table-wrap"><table class="table rtable">
       <thead><tr>${columns.map(c => `<th class="${c.cls || ''}">${c.label}</th>`).join('')}</tr></thead>
-      <tbody>${slice.map(r => `<tr>${columns.map(c => `<td class="${c.cls || ''}">${c.render(r)}</td>`).join('')}</tr>`).join('')}</tbody>
+      <tbody>${slice.map(r => `<tr>${columns.map(c => `<td class="${c.cls || ''}" data-label="${esc(String(c.label || '').replace(/<[^>]*>/g, ''))}">${c.render(r)}</td>`).join('')}</tr>`).join('')}</tbody>
     </table></div>
     ${pages > 1 ? `<div class="pager"><span>${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, rows.length)} / ${rows.length}</span>
       <span class="actions"><button class="btn btn-sm" data-p="-1" ${page === 1 ? 'disabled' : ''}>${icon('chevL')}</button>

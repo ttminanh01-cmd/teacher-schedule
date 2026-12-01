@@ -492,16 +492,18 @@ function splitSheet(rows) {
 /* Bảng giống file sheet: cột nội dung dài tự rộng hơn, giữ xuống dòng như trong sheet */
 function sheetTableHtml(header, body, q = '', editable = false) {
   const n = header.length;
-  const avg = i => { const v = body.map(r => r[i] || '').filter(Boolean); return v.length ? v.reduce((a, s) => a + Math.min(s.length, 600), 0) / v.length : 0; };
+  // độ rộng theo chữ hiển thị (ô ⟦Link|url⟧ chỉ hiện chữ "Link", không tính độ dài URL)
+  const shown = s => s.replace(LINK_RE, '$1');
+  const avg = i => { const v = body.map(r => shown(r[i] || '')).filter(Boolean); return v.length ? v.reduce((a, s) => a + Math.min(s.length, 600), 0) / v.length : 0; };
   const widths = header.map((_, i) => { const a = avg(i); return a > 150 ? 'w-xl' : a > 60 ? 'w-lg' : a > 20 ? 'w-md' : 'w-sm'; });
   const cell = c => {
     if (!c) return '';
     const html = `<div class="hb-cell">${mark(linkify(c), q)}</div>`;
     return c.replace(LINK_RE, '$1').length > 80 ? html + `<button class="btn btn-sm btn-ghost hb-copy" data-copy>${icon('copy')} Sao chép</button>` : html;
   };
-  return `<div class="table-wrap hb-wrap"><table class="table hb-table">
+  return `<div class="table-wrap hb-wrap"><table class="table hb-table rtable">
     ${header.some(Boolean) ? `<thead><tr>${editable ? '<th class="hb-ed"></th>' : ''}${header.map((c, i) => `<th class="${widths[i]}">${esc(c)}</th>`).join('')}</tr></thead>` : ''}
-    <tbody>${body.map((r, bi) => `<tr>${editable ? `<td class="hb-ed"><button class="btn btn-sm btn-ghost" data-hbedit="${bi}" title="Sửa dòng này" aria-label="Sửa dòng">${icon('edit')}</button></td>` : ''}${Array.from({ length: n }, (_, i) => `<td class="${widths[i]}">${cell(r[i] || '')}</td>`).join('')}</tr>`).join('')}</tbody>
+    <tbody>${body.map((r, bi) => `<tr>${editable ? `<td class="hb-ed"><button class="btn btn-sm btn-ghost" data-hbedit="${bi}" title="Sửa dòng này" aria-label="Sửa dòng">${icon('edit')}</button></td>` : ''}${Array.from({ length: n }, (_, i) => `<td class="${widths[i]}" data-label="${esc(header[i] || '')}">${cell(r[i] || '')}</td>`).join('')}</tr>`).join('')}</tbody>
   </table></div>`;
 }
 
