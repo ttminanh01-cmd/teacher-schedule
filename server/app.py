@@ -1008,9 +1008,8 @@ def admin_week(start: str, u=Depends(admin_user), con=Depends(get_con)):
 
 @app.post("/api/admin/week/auto")
 def admin_week_auto(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con)):
+    # tuần đã duyệt vẫn tự xếp lại được: ngày đã chốt công giữ nguyên, tuần quay về bản nháp chờ duyệt lại
     ws = autoschedule.monday(date.fromisoformat(body["start"]))
-    if autoschedule.statuses(con).get(ws.isoformat(), {}).get("approved_at"):
-        err("Tuần này đã duyệt. Bỏ duyệt trước khi tự xếp lại.")
     if not autoschedule.has_regs(con, ws):
         err("Chưa có CTV nào đăng ký lịch rảnh cho tuần này nên chưa tự xếp được")
     rep = autoschedule.generate(con, ws, u["name"])

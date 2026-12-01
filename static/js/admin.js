@@ -150,7 +150,7 @@ const defaultMonth = () => { const n = new Date(); return n.getDate() >= 20 ? sh
 async function aSchedule(v) {
   const shifts = App.meta.shifts;
   const avCache = {};
-  let list = [], users = [], mon = null;
+  let list = [], users = [], mon = null, curWeek = null;
   const monthMode = App.meta.reg_mode === 'month';   // CTV đăng ký theo tháng → có thêm tab Chia ca theo tháng
   let view = monthMode && store.get('sched_view') !== 'week' ? 'month' : 'week';
   if (!boardMonth) boardMonth = defaultMonth();
@@ -186,7 +186,7 @@ async function aSchedule(v) {
     let wk;
     [list, users, wk] = await Promise.all([api('/admin/schedules', { query: { start: ymd(boardStart), end: ymd(end) } }), users.length ? users : api('/admin/users'),
       api('/admin/week', { query: { start: ymd(boardStart) } })]);
-    paintWeek(wk);
+    curWeek = wk; paintWeek(wk);
     $('#board').innerHTML = boardHTML(Array.from({ length: 7 }, (_, i) => ymd(addDays(boardStart, i))));
   };
   /* chia ca theo tháng: các tuần của tháng xếp chồng, mỗi tuần 1 bảng như chế độ tuần */
@@ -352,10 +352,13 @@ async function aSchedule(v) {
         toast(`Đã tự xếp ${r.added} ca${r.short.length ? ` · ${r.short.length} ô còn thiếu người` : ''}${skip ? ` · bỏ qua ${skip} tuần đã duyệt` : ''}`); load();
       });
     }
-    if (!(await confirmDialog(`Tự xếp ca tuần ${fmtDM(ymd(boardStart))}?`, 'Hệ thống xếp theo đăng ký lịch rảnh và chỉ tiêu từng ca. Ca bạn đã xếp tay được giữ nguyên; các ca tự xếp trước đó (chưa chấm công) sẽ được xếp lại.', 'Tự xếp'))) return;
+    const wasApproved = curWeek && curWeek.approved_at;
+    if (!(await confirmDialog(`Tự xếp ca tuần ${fmtDM(ymd(boardStart))}?`, 'Hệ thống xếp theo đăng ký lịch rảnh và chỉ tiêu từng ca. Ca bạn đã xếp tay được giữ nguyên; các ca tự xếp trước đó (chưa chấm công) sẽ được xếp lại. Ngày đã chốt công được giữ nguyên, không xếp thêm.'
+      + (wasApproved ? ' Tuần này đang ở trạng thái đã duyệt — xếp xong sẽ thành bản nháp, bạn kiểm tra rồi bấm “Duyệt lịch tuần” lại để CTV thấy.' : ''), 'Tự xếp'))) return;
     run(btn, async () => {
       const r = await api('/admin/week/auto', { method: 'POST', body: { start: ymd(boardStart) } });
-      toast(`Đã tự xếp ${r.added} ca${r.short.length ? ` · ${r.short.length} ô còn thiếu người` : ''}`); load();
+      const lk = r.locked_days || [];
+      toast(`Đã tự xếp ${r.added} ca${r.short.length ? ` · ${r.short.length} ô còn thiếu người` : ''}${lk.length ? ` · giữ nguyên ngày đã chốt công: ${lk.map(fmtDM).join(', ')}` : ''}`); load();
     });
   };
   function paintWeek(wk) {
@@ -370,12 +373,18 @@ async function aSchedule(v) {
       : wk.registered_week ? `<span class="badge">Chưa tự xếp</span> <span class="small muted">Hạn đăng ký đã qua (${dl}). Bấm “Tự xếp ca” để xếp ngay.</span>`
       : `<span class="badge">Lịch xếp tay</span> <span class="small muted">Tuần này không có CTV đăng ký ${regLbl} — lịch do admin xếp, CTV đang thấy bình thường.</span>`;
     $('#wk-st').innerHTML = `<div class="wk-st card card-pad">
-      <div>${status}</div>
+      <div style="display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap"><div style="flex:1;min-width:240px">${status}</div>
+        ${wk.approved_at ? '<button class="btn btn-sm" id="wk-un" title="CTV tạm không thấy lịch tuần này cho tới khi duyệt lại">Bỏ duyệt lịch tuần</button>' : ''}</div>
       <div class="small muted" style="margin-top:6px">${wk.registered_week}/${wk.active_ctv} CTV đã đăng ký ${regLbl}${wk.registered > wk.registered_week ? ` (+${wk.registered - wk.registered_week} bạn dùng lịch rảnh ${byMonth ? 'tuần' : 'tháng'})` : ''} · <a href="#availability" id="go-av">xem đăng ký</a>${wk.sync ? ` · đã ghi sheet lúc ${hm(wk.sync.at)} ${fmtDate(wk.sync.at.slice(0, 10))}` : ''}</div>
       ${!wk.approved_at && rep_.short && rep_.short.length ? `<div class="low-list" style="margin-top:8px">${rep_.short.map(x => `<span class="chip-low">${dowOf(x.date)} ${fmtDM(x.date)} · ${G[x.group] || x.group}: ${x.have}/${x.need} <b>thiếu ${x.need - x.have}</b>${x.registered <= x.have ? ' (hết người đăng ký)' : ''}</span>`).join('')}</div>` : ''}
       ${!wk.approved_at && rep_.no_monitor && rep_.no_monitor.length ? `<p class="small" style="margin-top:6px;color:var(--amber)">Ca tối chưa có Monitor: ${rep_.no_monitor.map(fmtDM).join(', ')}</p>` : ''}
     </div>`;
     $('#go-av').onclick = () => { avWeek = byMonth ? wk.reg_key : ymd(boardStart); };
+    const un = $('#wk-un');
+    if (un) un.onclick = async () => {
+      if (!(await confirmDialog(`Bỏ duyệt lịch tuần ${fmtDM(ymd(boardStart))}?`, 'CTV tạm không thấy lịch tuần này cho tới khi bạn duyệt lại. Ca đã chốt công không bị ảnh hưởng.', 'Bỏ duyệt'))) return;
+      run(un, async () => { await api('/admin/week/unapprove', { method: 'POST', body: { start: ymd(boardStart) } }); toast('Đã bỏ duyệt lịch tuần'); load(); });
+    };
   }
   $('#prev').onclick = () => { if (view === 'month') boardMonth = shiftYM(boardMonth, -1); else boardStart = addDays(boardStart, -7); load(); };
   $('#next').onclick = () => { if (view === 'month') boardMonth = shiftYM(boardMonth, 1); else boardStart = addDays(boardStart, 7); load(); };

@@ -189,6 +189,8 @@ def generate(con, ws: date, actor: str = "Hệ thống") -> dict:
     removed = con.execute("DELETE FROM schedules WHERE date BETWEEN ? AND ? AND source=? AND approved_at IS NULL",
                           (key, we.isoformat(), SOURCE)).rowcount
     existing = [dict(r) for r in con.execute('SELECT * FROM schedules WHERE date BETWEEN ? AND ?', (key, we.isoformat()))]
+    # ngày đã chốt công (có ca đã duyệt chấm công): giữ nguyên, không xếp thêm người
+    locked_days = sorted({e["date"] for e in existing if e.get("approved_at")})
 
     # lịch sử: giờ 4 tuần qua, vị trí quen thuộc, ai từng làm Monitor ca tối
     hist_hours, pos_count, monitor_ok = {}, {}, set()
@@ -215,6 +217,8 @@ def generate(con, ws: date, actor: str = "Hệ thống") -> dict:
     for i in range(7):
         d = (ws + timedelta(days=i)).isoformat()
         dow = i + 1
+        if d in locked_days:
+            continue
         for g, main in mains.items():
             have = [e for e in existing if e["date"] == d and group_of(e["shift_code"]) == g]
             cands = []
@@ -281,7 +285,7 @@ def generate(con, ws: date, actor: str = "Hệ thống") -> dict:
     short = [{"date": c["date"], "group": c["group"], "have": count(c), "need": c["lo"], "registered": len(c["cands"])}
              for c in cells if count(c) < c["lo"]]
     no_monitor = [c["date"] for c in cells if c["group"] == "toi" and count(c) and not has_monitor(c)]
-    report = {"week": key, "added": added, "replaced": removed, "kept_manual": len(existing), "registered_users": len(regs),
+    report = {"week": key, "added": added, "replaced": removed, "kept_manual": len(existing), "registered_users": len(regs), "locked_days": locked_days,
               "short": short, "no_monitor": no_monitor,
               "hours": {users[u]["username"]: round(h, 2) for u, h in sorted(week_hours.items(), key=lambda x: -x[1]) if u in users}}
     set_status(con, key, generated_at=ts, generated_by=actor, approved_at=None, approved_by=None,
