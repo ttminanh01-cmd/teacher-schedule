@@ -63,7 +63,9 @@ DEFAULT_CFG = {
                 "SĐT đăng ký và vấn đề cần hỗ trợ giúp trung tâm ạ."),
 }
 
-PHONE_RE = re.compile(r"(?<!\d)(?:\+?84|0)(?:[\s.\-]?\d){8,10}(?!\d)")
+# SĐT VN hoặc nước ngoài: 9–15 chữ số, cho phép +, khoảng trắng, chấm, gạch, ngoặc xen giữa
+# ("+1 (415) 555-1234", "0061 412 345 678", "09642914240"); số tiền 2.000.000 (7 số) / ngày 02.12.2026 (8 số) không tính
+PHONE_RE = re.compile(r"(?<![\d+])\+?(?:\d[\s.\-()]{0,2}){8,14}\d(?!\d)")
 BARE_NUM_RE = re.compile(r"[\s.\-]*\d(?:[\s.\-]*\d){4,14}[\s.\-]*")   # cả dòng chỉ là 1 dãy số
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 MAX_STATS = 5000
