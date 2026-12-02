@@ -46,6 +46,8 @@ DEFAULT_CFG = {
     "gap_min": 120,         # PH im lặng quá chừng này phút thì tin tiếp theo tính là hội thoại mới
     "hours": "08:30-22:00",
     "oa_on": [],            # OA id được bật bot (OA đã kết nối nhưng chưa bật thì bỏ qua)
+    "test_only": True,      # chế độ thử: chỉ trả lời user trong test_users
+    "test_users": [],       # [{"oa", "uid", "note"}] — user id Zalo theo từng OA
     "tpl_ask": ("Dạ trung tâm đã nhận được tin nhắn của Phụ huynh ạ. Để tư vấn viên hỗ trợ nhanh nhất, "
                 "PH vui lòng gửi giúp trung tâm:\n- Họ tên học sinh\n- Số điện thoại đăng ký học\n"
                 "- Vấn đề PH cần hỗ trợ\nTư vấn viên sẽ phản hồi PH ngay trong ít phút ạ."),
@@ -69,6 +71,7 @@ _dirty = False
 _seen: OrderedDict = OrderedDict()      # msg_id đã xử lý (Zalo có thể gửi lại webhook)
 _own: dict[str, list] = {}              # user_id → [(text, ts)] tin bot vừa gửi, để không tính là tư vấn viên
 _events: list[dict] = []                # 50 sự kiện gần nhất (gỡ lỗi)
+_inbox: list[dict] = []                 # 300 tin PH gần nhất (chỉ trong bộ nhớ) — để tìm user id của chính mình
 
 
 class ZaloError(Exception):
@@ -113,6 +116,16 @@ def save_cfg(con, body: dict) -> dict:
         if h and not re.fullmatch(r"\d{1,2}:\d{2}-\d{1,2}:\d{2}", h):
             raise ZaloError("Giờ làm việc dạng 08:30-22:00 (để trống = cả ngày)")
         c["hours"] = h
+    if "test_only" in body:
+        c["test_only"] = bool(body["test_only"])
+    if isinstance(body.get("test_users"), list):
+        seen, tu = set(), []
+        for x in body["test_users"]:
+            oa, uid = str(x.get("oa") or "").strip(), str(x.get("uid") or "").strip()
+            if uid and (oa, uid) not in seen:
+                seen.add((oa, uid))
+                tu.append({"oa": oa, "uid": uid, "note": str(x.get("note") or "")[:60]})
+        c["test_users"] = tu[:50]
     if isinstance(body.get("oa_on"), list):
         c["oa_on"] = [str(x) for x in body["oa_on"]]
     for k in ("tpl_ask", "tpl_ack", "tpl_off"):
@@ -358,9 +371,19 @@ def handle(body: dict) -> None:
         _on_oa(sender, recip, ts, str(msg.get("text") or ""))
 
 
+def is_test_user(c: dict, oa: str, uid: str) -> bool:
+    return any(t["uid"] == uid and (not t.get("oa") or t["oa"] == oa) for t in c.get("test_users") or [])
+
+
 def _on_user(oa: str, uid: str, ts: float, ev: str, text: str):
     c = cfg()
+    if uid:
+        with _lock:
+            _inbox.append({"at": int(ts), "oa": oa, "uid": uid, "text": (text or ev.replace("user_send_", "(") + ")")[:120]})
+            del _inbox[:-300]
     if not uid or c["mode"] == "off" or oa not in (c.get("oa_on") or []):
+        return
+    if c.get("test_only", True) and not is_test_user(c, oa, uid):
         return
     key = oa + ":" + uid
     with _lock:
@@ -577,6 +600,7 @@ def status(con, days: int = 7) -> dict:
         recs = [r for r in _load_stats() if r["start"] >= since]
         open_ = [_record(v) for v in _convs.values()]
         events = list(reversed(_events))
+        inbox = list(reversed(_inbox))
     allr = [r for r in recs + open_ if r["status"] != "pending" or time.time() - r["start"] > 600]
     toks = _tokens(con)
     oas = [{"id": k, "name": v.get("name") or k, "exp": v.get("exp", 0), "on": k in (c.get("oa_on") or [])}
@@ -594,5 +618,5 @@ def status(con, days: int = 7) -> dict:
         "summary": {"bot": _summary([r for r in allr if r["group"] == "bot"]),
                     "control": _summary([r for r in allr if r["group"] == "control"])},
         "recent": sorted(recs + open_, key=lambda r: -r["start"])[:100],
-        "events": events,
+        "events": events, "inbox": inbox,
     }

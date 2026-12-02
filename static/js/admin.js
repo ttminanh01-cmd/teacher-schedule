@@ -1860,6 +1860,11 @@ async function aZalo(v) {
           <h2 style="margin-top:0">Cài đặt bot</h2>
           <div class="field"><label>Chế độ</label><select class="input" name="mode">
             ${modes.map(([k, l]) => `<option value="${k}" ${c.mode === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div class="field" style="padding:12px;border:1px solid var(--border);border-radius:10px">
+            <label style="display:flex;gap:8px;align-items:center;font-weight:600"><input type="checkbox" name="test_only" ${c.test_only ? 'checked' : ''}> Chế độ thử: chỉ trả lời user trong danh sách dưới</label>
+            <div id="ztu" style="margin-top:8px"></div>
+            <div class="small muted" style="margin-top:6px">Thêm user: nhắn vào OA từ Zalo của bạn một câu dễ nhận (vd. “test bot 123”), rồi tìm ở mục <b>Tin mới nhận</b> bên dưới và bấm “Thêm vào danh sách thử”.</div>
+          </div>
           <div class="field"><label>Chờ trước khi gửi (giây)</label><input class="input" type="number" name="delay_s" min="0" max="240" value="${c.delay_s}"><div class="small muted">Gom các tin PH gửi liền nhau; nếu TVV trả lời trong lúc chờ thì bot không gửi.</div></div>
           <div class="field"><label>Tính là hội thoại mới khi PH im lặng quá (phút)</label><input class="input" type="number" name="gap_min" min="10" value="${c.gap_min}"></div>
           <div class="field"><label>Giờ làm việc</label><input class="input" name="hours" value="${esc(c.hours)}" placeholder="08:30-22:00"><div class="small muted">Ngoài giờ dùng mẫu “Ngoài giờ”. Để trống = cả ngày.</div></div>
@@ -1887,6 +1892,8 @@ async function aZalo(v) {
           </form>
         </div>
       </div>
+      <div class="card"><div class="card-head"><h2>Tin mới nhận</h2><span class="small muted">300 tin gần nhất từ lúc server khởi động, kể cả khi bot tắt</span></div>
+        <div class="card-pad" style="padding-top:0"><input class="input" id="zin-q" placeholder="Tìm theo nội dung tin hoặc user id, vd. “test bot 123”"></div><div id="zin"></div></div>
       <div class="card"><div class="card-head"><h2>Hội thoại gần đây</h2></div><div id="zrec"></div></div>
       <div class="card"><div class="card-head"><h2>Sự kiện (từ lúc server khởi động)</h2></div><div id="zev"></div></div>`;
     const oaName = id => (d.oas.find(o => o.id === id) || {}).name || id || '';
@@ -1900,6 +1907,46 @@ async function aZalo(v) {
       { label: 'Trạng thái', render: r => { const [b, l] = ZALO_STATUS[r.status] || ['', r.status]; return `<span class="badge ${b}">${l}</span>`; } },
     ], { pageSize: 20, empty: 'Chưa có hội thoại' });
     $('#zev').innerHTML = d.events.length ? `<div style="padding:8px 20px">${d.events.map(e => `<div class="small" style="padding:4px 0">${hm(new Date(e.at * 1000))} · <b>${esc(e.kind)}</b> ${esc(e.user)} <span class="muted">${esc(e.note)}</span></div>`).join('')}</div>` : emptyState('Chưa có sự kiện');
+
+    /* ---- user thử + tin mới nhận ---- */
+    let testUsers = (c.test_users || []).slice();
+    const tuKey = (oa, uid) => testUsers.some(t => t.uid === uid && (!t.oa || t.oa === oa));
+    const saveTU = (btn, msg) => run(btn, async () => {
+      await api('/admin/zalo', { method: 'POST', body: { test_users: testUsers } }); c.test_users = testUsers.slice();
+      toast(msg); paintTU(); paintInbox(); return true;
+    });
+    const paintTU = () => {
+      $('#ztu').innerHTML = testUsers.length ? testUsers.map((t, i) => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0">
+          <span class="badge">${esc(oaName(t.oa) || 'Mọi OA')}</span><code class="small" style="word-break:break-all">${esc(t.uid)}</code>
+          <input class="input" data-tunote="${i}" value="${esc0(t.note || '')}" placeholder="Ghi chú (vd. Zalo của mình)" style="flex:1;min-width:120px;padding:4px 8px">
+          <button type="button" class="btn btn-sm btn-ghost" data-tudel="${i}" aria-label="Bỏ">${icon('x')}</button></div>`).join('')
+        : '<div class="small muted">Chưa có user thử nào: bật chế độ thử thì bot sẽ không trả lời ai.</div>';
+    };
+    const hmd = t => `${fmtDM(ymd(t))} ${hm(t)}`;
+    const fold0 = x => String(x || '').normalize('NFD').replace(/\p{Mn}/gu, '').replace(/đ/gi, 'd').toLowerCase().trim();
+    const paintInbox = () => {
+      const q = fold0($('#zin-q').value);
+      const list = d.inbox.filter(m => !q || fold0(m.text).includes(q) || m.uid.includes(q)).slice(0, 50);
+      $('#zin').innerHTML = list.length ? list.map(m => `<div style="display:flex;gap:12px;align-items:center;padding:8px 20px;border-top:1px solid var(--border)">
+          <div style="flex:1;min-width:0"><div class="small muted">${hmd(new Date(m.at * 1000))} · ${esc(oaName(m.oa))} · <code>${esc(m.uid)}</code></div><div>${esc(m.text)}</div></div>
+          ${tuKey(m.oa, m.uid) ? '<span class="badge green">Đang trong danh sách thử</span>' : `<button type="button" class="btn btn-sm" data-tuadd="${esc0(m.oa)}|${esc0(m.uid)}">${icon('plus')} Thêm vào danh sách thử</button>`}</div>`).join('')
+        : emptyState(d.inbox.length ? 'Không có tin khớp' : 'Chưa nhận tin nào (cần kết nối OA + cấu hình webhook)');
+    };
+    paintTU(); paintInbox();
+    $('#zin-q').oninput = paintInbox;
+    $('#zin').onclick = e => {
+      const b = e.target.closest('[data-tuadd]'); if (!b) return;
+      const [oa, uid] = b.dataset.tuadd.split('|');
+      testUsers.push({ oa, uid, note: '' }); saveTU(b, 'Đã thêm vào danh sách thử');
+    };
+    $('#ztu').onclick = e => {
+      const b = e.target.closest('[data-tudel]'); if (!b) return;
+      testUsers.splice(+b.dataset.tudel, 1); saveTU(b, 'Đã bỏ khỏi danh sách thử');
+    };
+    $('#ztu').onchange = e => {
+      const x = e.target.closest('[data-tunote]'); if (!x) return;
+      testUsers[+x.dataset.tunote].note = x.value.trim(); saveTU(null, 'Đã lưu ghi chú');
+    };
 
     /* ---- chat nhanh ---- */
     let quick = d.quick.slice();
@@ -1984,6 +2031,7 @@ async function aZalo(v) {
     $('#zcfg').onsubmit = e => {
       e.preventDefault(); const f = e.target;
       const body = { mode: f.mode.value, delay_s: +f.delay_s.value, gap_min: +f.gap_min.value, hours: f.hours.value,
+        test_only: f.test_only.checked,
         tpl_ask: f.tpl_ask.value, tpl_ack: f.tpl_ack.value, tpl_off: f.tpl_off.value,
         oa_on: $$('[data-oa]').filter(x => x.checked).map(x => x.dataset.oa) };
       run(e.submitter, async () => { await api('/admin/zalo', { method: 'POST', body }); toast('Đã lưu cài đặt bot'); load(); });
