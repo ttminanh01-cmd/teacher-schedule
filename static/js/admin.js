@@ -1842,7 +1842,7 @@ async function aZalo(v) {
         <div class="stat"><div class="label">TVV trả lời ≤ 5 phút</div><div class="value">${pct(s.agent_in_sla, s.n)}</div><div class="small muted">trung vị ${secText(s.agent_median_s)}</div></div>
         <div class="stat"><div class="label">Bot đã gửi</div><div class="value">${s.bot_sent}</div></div>
       </div></div>`;
-    const modes = [['off', 'Tắt'], ['measure', 'Chỉ đo (bot không gửi): lấy số liệu nền'], ['ab', 'A/B: bot gửi cho 1/2 số phụ huynh để so sánh'], ['all', 'Bật cho tất cả']];
+    const modes = [['off', 'Tắt'], ['measure', 'Chỉ đo (bot không gửi): lấy số liệu nền'], ['ab', 'A/B: bot gửi cho 1/2 số phụ huynh để so sánh'], ['all', 'Bật (gửi tin)']];
     $('#zb').innerHTML = `
       <div class="filters"><select class="input" id="zdays">${[1, 7, 14, 30, 90].map(n => `<option value="${n}" ${n === days ? 'selected' : ''}>${n} ngày gần nhất</option>`).join('')}</select>
         <button class="btn" id="zreload">${icon('refresh')} Làm mới</button></div>
@@ -1859,7 +1859,8 @@ async function aZalo(v) {
         <form class="card card-pad" id="zcfg">
           <h2 style="margin-top:0">Cài đặt bot</h2>
           <div class="field"><label>Chế độ</label><select class="input" name="mode">
-            ${modes.map(([k, l]) => `<option value="${k}" ${c.mode === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+            ${modes.map(([k, l]) => `<option value="${k}" ${c.mode === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+            <div class="small" id="zmode-hint" style="margin-top:6px"></div></div>
           <div class="field" style="padding:12px;border:1px solid var(--border);border-radius:10px">
             <label style="display:flex;gap:8px;align-items:center;font-weight:600"><input type="checkbox" name="test_only" ${c.test_only ? 'checked' : ''}> Chế độ thử: chỉ trả lời user trong danh sách dưới</label>
             <div id="ztu" style="margin-top:8px"></div>
@@ -1915,7 +1916,7 @@ async function aZalo(v) {
       await api('/admin/zalo', { method: 'POST', body: { test_users: testUsers } }); c.test_users = testUsers.slice();
       toast(msg); paintTU(); paintInbox(); return true;
     });
-    const paintTU = () => {
+    let paintTU = () => {
       $('#ztu').innerHTML = testUsers.length ? testUsers.map((t, i) => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0">
           <span class="badge">${esc(oaName(t.oa) || 'Mọi OA')}</span><code class="small" style="word-break:break-all">${esc(t.uid)}</code>
           <input class="input" data-tunote="${i}" value="${esc0(t.note || '')}" placeholder="Ghi chú (vd. Zalo của mình)" style="flex:1;min-width:120px;padding:4px 8px">
@@ -1932,7 +1933,24 @@ async function aZalo(v) {
           ${tuKey(m.oa, m.uid) ? '<span class="badge green">Đang trong danh sách thử</span>' : `<button type="button" class="btn btn-sm" data-tuadd="${esc0(m.oa)}|${esc0(m.uid)}">${icon('plus')} Thêm vào danh sách thử</button>`}</div>`).join('')
         : emptyState(d.inbox.length ? 'Không có tin khớp' : 'Chưa nhận tin nào (cần kết nối OA + cấu hình webhook)');
     };
+    /* nói rõ bot đang gửi cho ai (theo lựa chọn trên form, kể cả khi chưa bấm Lưu) */
+    const paintModeHint = () => {
+      const f = $('#zcfg'), m = f.mode.value, test = f.test_only.checked;
+      const oas = $$('[data-oa]').filter(x => x.checked).length;
+      let t, cls = 'var(--muted)';
+      if (m === 'off') t = 'Bot không gửi tin nào.';
+      else if (m === 'measure') t = 'Bot không gửi, chỉ ghi số liệu.';
+      else if (!oas) { t = 'Chưa tick OA nào ở khung “OA đã kết nối” → bot chưa gửi.'; cls = 'var(--amber)'; }
+      else if (test) { t = `Chế độ thử: bot CHỈ gửi cho ${testUsers.length} user trong danh sách thử, phụ huynh khác không nhận được gì.`; cls = 'var(--green)'; }
+      else { t = m === 'ab' ? 'Bot gửi cho khoảng 1/2 số phụ huynh thật trên OA đã tick.' : 'Bot gửi cho MỌI phụ huynh trên OA đã tick.'; cls = 'var(--red)'; }
+      $('#zmode-hint').innerHTML = `<span style="color:${cls};font-weight:600">${t}</span>${m !== 'off' && m !== 'measure' ? ' Nhớ bấm Lưu cài đặt.' : ''}`;
+    };
+    const _paintTU = paintTU;
+    paintTU = () => { _paintTU(); paintModeHint(); };
     paintTU(); paintInbox();
+    $('#zcfg').mode.onchange = paintModeHint;
+    $('#zcfg').test_only.onchange = paintModeHint;
+    $$('[data-oa]').forEach(x => x.onchange = paintModeHint);
     $('#zin-q').oninput = paintInbox;
     $('#zin').onclick = e => {
       const b = e.target.closest('[data-tuadd]'); if (!b) return;
