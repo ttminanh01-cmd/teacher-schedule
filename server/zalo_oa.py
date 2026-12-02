@@ -21,6 +21,7 @@ Hội thoại giữ trong bộ nhớ; số liệu ghi xuống DB tối đa 10 ph
 """
 import base64
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -254,9 +255,21 @@ def _store(con, oa_id: str, res: dict, name: str | None = None):
     _save_tokens(con, toks)
 
 
-def _oa_name(tok: str) -> str:
+def _api_headers(con, tok: str, json_body: bool = False) -> dict:
+    """Header gọi Open API. appsecret_proof = HMAC-SHA256(access_token, khoá = Secret Key của app):
+    bắt buộc khi app bật "Kiểm tra appsecret_proof" (thiếu → lỗi -242), gửi kèm khi tắt cũng không sao."""
+    h = {"access_token": tok}
+    sec = creds(con)["app_secret"]
+    if sec:
+        h["appsecret_proof"] = hmac.new(sec.encode(), tok.encode(), hashlib.sha256).hexdigest()
+    if json_body:
+        h["Content-Type"] = "application/json"
+    return h
+
+
+def _oa_name(con, tok: str) -> str:
     try:
-        req = urllib.request.Request("https://openapi.zalo.me/v2.0/oa/getoa", headers={"access_token": tok})
+        req = urllib.request.Request("https://openapi.zalo.me/v2.0/oa/getoa", headers=_api_headers(con, tok))
         with urllib.request.urlopen(req, timeout=15) as r:
             return (json.loads(r.read().decode()).get("data") or {}).get("name", "")
     except Exception:  # noqa: BLE001
@@ -273,7 +286,7 @@ def oauth_callback(con, code: str, state: str, oa_id: str = "") -> str:
     if not oa_id:
         raise ZaloError("Zalo không trả về OA id")
     res = _token_call(con, {"code": code, "grant_type": "authorization_code", "code_verifier": pk["verifier"]})
-    name = _oa_name(res["access_token"]) or oa_id
+    name = _oa_name(con, res["access_token"]) or oa_id
     _store(con, oa_id, res, name)
     db.set_setting(con, "zalo_oa_pkce", "")
     con.commit()
@@ -303,7 +316,7 @@ def send_text(con, oa_id: str, user_id: str, text: str) -> dict:
     for attempt in (0, 1):
         tok = access_token(con, oa_id, force=attempt == 1)
         req = urllib.request.Request(SEND_URL, data=body, method="POST",
-                                     headers={"access_token": tok, "Content-Type": "application/json"})
+                                     headers=_api_headers(con, tok, json_body=True))
         with urllib.request.urlopen(req, timeout=20) as r:
             res = json.loads(r.read().decode())
         if res.get("error") in (-216, -124) and attempt == 0:   # token hết hạn / không hợp lệ → làm mới 1 lần
@@ -603,6 +616,15 @@ def status(con, days: int = 7) -> dict:
         inbox = list(reversed(_inbox))
     allr = [r for r in recs + open_ if r["status"] != "pending" or time.time() - r["start"] > 600]
     toks = _tokens(con)
+    for k, v in toks.items():          # OA chưa lấy được tên (vd. trước khi có appsecret_proof) → thử lấy lại
+        if (v.get("name") or k) == k and not v.get("name_tried"):
+            try:
+                v["name"] = _oa_name(con, access_token(con, k)) or k
+            except Exception:  # noqa: BLE001
+                pass
+            v["name_tried"] = True
+            toks = {**_tokens(con), k: {**_tokens(con).get(k, {}), "name": v["name"], "name_tried": True}}
+            _save_tokens(con, toks)
     oas = [{"id": k, "name": v.get("name") or k, "exp": v.get("exp", 0), "on": k in (c.get("oa_on") or [])}
            for k, v in toks.items()]
     hits: dict[str, int] = {}
