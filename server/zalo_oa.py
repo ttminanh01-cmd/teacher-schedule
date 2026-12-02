@@ -1,0 +1,598 @@
+"""Bot Zalo OA: tự gửi tin đầu tiên khi phụ huynh mở hội thoại mới (SLA tin đầu < 5 phút).
+
+Luồng:
+  1. Zalo gọi webhook /api/zalo/webhook cho mọi tin PH gửi (user_send_*) và mọi tin OA gửi (oa_send_*,
+     gồm cả tin tư vấn viên trả lời trên CRM).
+  2. Tin đầu của hội thoại mới (PH im lặng quá `gap_min` phút) → chờ `delay_s` giây (gom các tin PH gửi
+     liền nhau). Nếu tư vấn viên chưa trả lời thì bot gửi:
+       - tpl_ask  khi PH chưa gửi SĐT / email (xin họ tên HS, SĐT, vấn đề)
+       - tpl_ack  khi PH đã có SĐT / email (chỉ xác nhận đã nhận)
+       - tpl_off  ngoài giờ làm việc
+  3. Ghi lại từng hội thoại: lúc PH nhắn, lúc bot gửi, lúc tư vấn viên trả lời lần đầu → trang Quản trị
+     so sánh thời gian phản hồi. Chế độ "ab": bot chỉ trả lời 1/2 số PH (chia theo user id) để so sánh
+     cùng thời điểm; chế độ "measure": bot không gửi, chỉ đo (lấy số liệu nền).
+
+Cấu hình nằm trong bảng settings (repo public → KHÔNG ghi khoá vào code):
+  zalo_oa_app_id, zalo_oa_app_secret, zalo_oa_webhook_secret (OA Secret Key ở mục Webhook của app),
+  zalo_oa_verify (mã xác thực domain), token do bước "Kết nối OA" (OAuth v4) tự lưu.
+Biến môi trường ZALO_APP_ID / ZALO_APP_SECRET / ZALO_OA_SECRET được ưu tiên nếu có.
+
+Hội thoại giữ trong bộ nhớ; số liệu ghi xuống DB tối đa 10 phút/lần (để Neon còn được ngủ).
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import threading
+import time
+import unicodedata
+import urllib.parse
+import urllib.request
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
+
+from . import db
+
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "https://cong-ctv.onrender.com").rstrip("/")
+OAUTH = "https://oauth.zaloapp.com/v4/oa"
+SEND_URL = "https://openapi.zalo.me/v3.0/oa/message/cs"
+VN_TZ = timezone(timedelta(hours=7))   # giờ VN cố định (không dùng TZ của máy: Windows hiểu sai)
+
+DEFAULT_CFG = {
+    "mode": "off",          # off | all | ab | measure
+    "delay_s": 20,          # chờ bao lâu sau tin đầu của PH rồi mới gửi
+    "gap_min": 120,         # PH im lặng quá chừng này phút thì tin tiếp theo tính là hội thoại mới
+    "hours": "08:30-22:00",
+    "oa_on": [],            # OA id được bật bot (OA đã kết nối nhưng chưa bật thì bỏ qua)
+    "tpl_ask": ("Dạ trung tâm đã nhận được tin nhắn của Phụ huynh ạ. Để tư vấn viên hỗ trợ nhanh nhất, "
+                "PH vui lòng gửi giúp trung tâm:\n- Họ tên học sinh\n- Số điện thoại đăng ký học\n"
+                "- Vấn đề PH cần hỗ trợ\nTư vấn viên sẽ phản hồi PH ngay trong ít phút ạ."),
+    "tpl_ack": ("Dạ trung tâm đã nhận được thông tin của Phụ huynh ạ. Tư vấn viên đang kiểm tra và sẽ "
+                "phản hồi PH ngay trong ít phút, PH vui lòng chờ giúp trung tâm nhé ạ."),
+    "tpl_off": ("Dạ trung tâm đã nhận được tin nhắn của Phụ huynh ạ. Hiện đã ngoài giờ làm việc ({hours}), "
+                "tư vấn viên sẽ phản hồi PH sớm nhất vào đầu giờ làm việc. PH vui lòng để lại họ tên học sinh, "
+                "SĐT đăng ký và vấn đề cần hỗ trợ giúp trung tâm ạ."),
+}
+
+PHONE_RE = re.compile(r"(?<!\d)(?:\+?84|0)[\s.\-]?(?:[35789]\d)(?:[\s.\-]?\d){7}(?!\d)")
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+MAX_STATS = 5000
+
+_lock = threading.RLock()
+_tok_lock = threading.Lock()
+_cfg: dict | None = None
+_convs: dict[str, dict] = {}            # user_id → hội thoại đang mở
+_stats: list[dict] | None = None        # hội thoại đã ghi (mới nhất cuối danh sách)
+_dirty = False
+_seen: OrderedDict = OrderedDict()      # msg_id đã xử lý (Zalo có thể gửi lại webhook)
+_own: dict[str, list] = {}              # user_id → [(text, ts)] tin bot vừa gửi, để không tính là tư vấn viên
+_events: list[dict] = []                # 50 sự kiện gần nhất (gỡ lỗi)
+
+
+class ZaloError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- cấu hình
+def _secret(con, env: str, key: str) -> str:
+    return os.environ.get(env, "").strip() or db.get_setting(con, key, "").strip()
+
+
+def creds(con) -> dict:
+    return {"app_id": _secret(con, "ZALO_APP_ID", "zalo_oa_app_id"),
+            "app_secret": _secret(con, "ZALO_APP_SECRET", "zalo_oa_app_secret"),
+            "webhook_secret": _secret(con, "ZALO_OA_SECRET", "zalo_oa_webhook_secret")}
+
+
+def cfg() -> dict:
+    global _cfg
+    if _cfg is None:
+        con = db.connect()
+        try:
+            saved = json.loads(db.get_setting(con, "zalo_oa_cfg", "") or "{}")
+        except ValueError:
+            saved = {}
+        finally:
+            con.close()
+        _cfg = {**DEFAULT_CFG, **saved}
+    return _cfg
+
+
+def save_cfg(con, body: dict) -> dict:
+    global _cfg
+    c = {**cfg()}
+    if body.get("mode") in ("off", "all", "ab", "measure"):
+        c["mode"] = body["mode"]
+    for k, lo, hi in (("delay_s", 0, 240), ("gap_min", 10, 7 * 24 * 60)):
+        if k in body:
+            c[k] = max(lo, min(hi, int(body[k] or 0)))
+    if "hours" in body:
+        h = str(body["hours"]).strip()
+        if h and not re.fullmatch(r"\d{1,2}:\d{2}-\d{1,2}:\d{2}", h):
+            raise ZaloError("Giờ làm việc dạng 08:30-22:00 (để trống = cả ngày)")
+        c["hours"] = h
+    if isinstance(body.get("oa_on"), list):
+        c["oa_on"] = [str(x) for x in body["oa_on"]]
+    for k in ("tpl_ask", "tpl_ack", "tpl_off"):
+        if k in body:
+            c[k] = str(body[k]).strip() or DEFAULT_CFG[k]
+    db.set_setting(con, "zalo_oa_cfg", db.dumps({k: c[k] for k in DEFAULT_CFG}))
+    for k, key in (("app_id", "zalo_oa_app_id"), ("app_secret", "zalo_oa_app_secret"),
+                   ("webhook_secret", "zalo_oa_webhook_secret"), ("verify", "zalo_oa_verify")):
+        v = body.get(k)
+        if v is not None and v != "********":
+            db.set_setting(con, key, str(v).strip())
+    _cfg = c
+    return c
+
+
+# ---------------------------------------------------------------- chat nhanh + từ khoá
+MAX_AUTO = 3          # tối đa số tin bot tự gửi trong 1 hội thoại (trước khi TVV vào)
+_quick: list | None = None
+
+
+def fold(s: str) -> str:
+    """Bỏ dấu, chữ thường, dấu câu → khoảng trắng (để 'Học phí?' khớp từ khoá 'hoc phi')."""
+    s = unicodedata.normalize("NFD", s or "").replace("đ", "d").replace("Đ", "D")
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn").lower()
+    return " ".join(re.sub(r"[^\w]+", " ", s).split())
+
+
+def quick_list() -> list:
+    global _quick
+    if _quick is None:
+        con = db.connect()
+        try:
+            _quick = json.loads(db.get_setting(con, "zalo_oa_quick", "") or "[]")
+        except ValueError:
+            _quick = []
+        finally:
+            con.close()
+    return _quick
+
+
+def save_quick(con, items: list) -> list:
+    global _quick
+    out, ids = [], set()
+    for it in items or []:
+        title = str(it.get("title") or "").strip()
+        text = str(it.get("text") or "").strip()
+        if not title or not text:
+            raise ZaloError("Mỗi chat nhanh cần có tên và nội dung")
+        kws = it.get("keywords") or []
+        if isinstance(kws, str):
+            kws = kws.split(",")
+        kws = list(dict.fromkeys(k.strip() for k in kws if fold(k)))
+        qid = str(it.get("id") or "") or secrets.token_hex(4)
+        while qid in ids:
+            qid = secrets.token_hex(4)
+        ids.add(qid)
+        out.append({"id": qid, "title": title[:80], "text": text[:2000], "keywords": kws[:50],
+                    "oa": [str(x) for x in (it.get("oa") or [])], "on": bool(it.get("on", True))})
+    db.set_setting(con, "zalo_oa_quick", db.dumps(out))
+    _quick = out
+    return out
+
+
+def match_quick(text: str, oa: str = "", used=()) -> tuple[dict, str] | None:
+    """Chat nhanh đầu tiên (theo thứ tự trong danh sách) có từ khoá xuất hiện trong text."""
+    t = f" {fold(text)} "
+    if not t.strip():
+        return None
+    for q in quick_list():
+        if not q.get("on", True) or q["id"] in used or (q.get("oa") and oa and oa not in q["oa"]):
+            continue
+        for k in q.get("keywords") or []:
+            fk = fold(k)
+            if fk and f" {fk} " in t:
+                return q, k
+    return None
+
+
+# ---------------------------------------------------------------- token (OAuth v4 + PKCE), mỗi OA 1 bộ token
+def _tokens(con) -> dict:
+    try:
+        return json.loads(db.get_setting(con, "zalo_oa_tokens", "") or "{}")
+    except ValueError:
+        return {}
+
+
+def _save_tokens(con, toks: dict):
+    db.set_setting(con, "zalo_oa_tokens", db.dumps(toks))
+    con.commit()
+
+
+def connect_url(con) -> str:
+    cr = creds(con)
+    if not cr["app_id"] or not cr["app_secret"]:
+        raise ZaloError("Nhập App ID và Secret Key của app Zalo trước")
+    verifier = secrets.token_urlsafe(48)[:64]
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    state = secrets.token_urlsafe(12)
+    db.set_setting(con, "zalo_oa_pkce", db.dumps({"verifier": verifier, "state": state}))
+    q = urllib.parse.urlencode({"app_id": cr["app_id"], "redirect_uri": PUBLIC_URL + "/api/zalo/oauth",
+                                "code_challenge": challenge, "state": state})
+    return f"{OAUTH}/permission?{q}"
+
+
+def _token_call(con, params: dict) -> dict:
+    cr = creds(con)
+    req = urllib.request.Request(OAUTH + "/access_token", method="POST",
+                                 data=urllib.parse.urlencode({"app_id": cr["app_id"], **params}).encode(),
+                                 headers={"secret_key": cr["app_secret"],
+                                          "Content-Type": "application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        res = json.loads(r.read().decode())
+    if not res.get("access_token"):
+        raise ZaloError(f"Zalo từ chối cấp token: {res.get('error_description') or res.get('message') or res}")
+    return res
+
+
+def _store(con, oa_id: str, res: dict, name: str | None = None):
+    toks = _tokens(con)
+    t = toks.get(oa_id, {})
+    t.update(access=res["access_token"], refresh=res.get("refresh_token", ""),
+             exp=int(time.time()) + int(res.get("expires_in") or 3600))
+    if name:
+        t["name"] = name
+    toks[oa_id] = t
+    _save_tokens(con, toks)
+
+
+def _oa_name(tok: str) -> str:
+    try:
+        req = urllib.request.Request("https://openapi.zalo.me/v2.0/oa/getoa", headers={"access_token": tok})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return (json.loads(r.read().decode()).get("data") or {}).get("name", "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def oauth_callback(con, code: str, state: str, oa_id: str = "") -> str:
+    try:
+        pk = json.loads(db.get_setting(con, "zalo_oa_pkce", "") or "{}")
+    except ValueError:
+        pk = {}
+    if not pk.get("state") or not secrets.compare_digest(state or "", pk["state"]):
+        raise ZaloError("Phiên kết nối đã hết hạn, bấm Kết nối OA lại")
+    if not oa_id:
+        raise ZaloError("Zalo không trả về OA id")
+    res = _token_call(con, {"code": code, "grant_type": "authorization_code", "code_verifier": pk["verifier"]})
+    name = _oa_name(res["access_token"]) or oa_id
+    _store(con, oa_id, res, name)
+    db.set_setting(con, "zalo_oa_pkce", "")
+    con.commit()
+    return name
+
+
+def disconnect(con, oa_id: str):
+    toks = _tokens(con)
+    toks.pop(oa_id, None)
+    _save_tokens(con, toks)
+
+
+def access_token(con, oa_id: str, force: bool = False) -> str:
+    with _tok_lock:
+        t = _tokens(con).get(oa_id) or {}
+        if t.get("access") and not force and t.get("exp", 0) - time.time() > 300:
+            return t["access"]
+        if not t.get("refresh"):
+            raise ZaloError("OA này chưa kết nối (bấm Kết nối OA trong trang Quản trị)")
+        res = _token_call(con, {"refresh_token": t["refresh"], "grant_type": "refresh_token"})
+        _store(con, oa_id, res)
+        return res["access_token"]
+
+
+def send_text(con, oa_id: str, user_id: str, text: str) -> dict:
+    body = json.dumps({"recipient": {"user_id": user_id}, "message": {"text": text}}).encode()
+    for attempt in (0, 1):
+        tok = access_token(con, oa_id, force=attempt == 1)
+        req = urllib.request.Request(SEND_URL, data=body, method="POST",
+                                     headers={"access_token": tok, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            res = json.loads(r.read().decode())
+        if res.get("error") in (-216, -124) and attempt == 0:   # token hết hạn / không hợp lệ → làm mới 1 lần
+            continue
+        if res.get("error"):
+            raise ZaloError(f"Zalo lỗi {res.get('error')}: {res.get('message')}")
+        return res
+    raise ZaloError("Không gửi được tin")
+
+
+# ---------------------------------------------------------------- webhook
+def verify_signature(con, raw: bytes, body: dict, header: str) -> bool:
+    cr = creds(con)
+    if not cr["webhook_secret"]:
+        return True       # chưa nhập OA Secret Key → không kiểm (trang Quản trị sẽ cảnh báo)
+    mac = hashlib.sha256((str(body.get("app_id", "")) + raw.decode("utf-8") + str(body.get("timestamp", ""))
+                          + cr["webhook_secret"]).encode()).hexdigest()
+    got = (header or "").strip()
+    got = got[4:] if got.startswith("mac=") else got
+    return secrets.compare_digest(mac, got)
+
+
+def _ab_group(uid: str) -> str:
+    return "bot" if int(hashlib.md5(uid.encode()).hexdigest(), 16) % 2 == 0 else "control"
+
+
+def _in_hours(c: dict, ts: float) -> bool:
+    h = (c.get("hours") or "").strip()
+    if not h:
+        return True
+    a, b = h.split("-")
+    now = datetime.fromtimestamp(ts, VN_TZ)
+    m = now.hour * 60 + now.minute
+    ma, mb = (int(x.split(":")[0]) * 60 + int(x.split(":")[1]) for x in (a, b))
+    return ma <= m < mb if ma <= mb else (m >= ma or m < mb)
+
+
+def _log_event(kind: str, uid: str, note: str = ""):
+    _events.append({"at": int(time.time()), "kind": kind, "user": _mask(uid), "note": note[:120]})
+    del _events[:-50]
+
+
+def _mask(uid: str) -> str:
+    return "…" + str(uid)[-5:]
+
+
+def handle(body: dict) -> None:
+    """Xử lý 1 sự kiện webhook (đã kiểm chữ ký)."""
+    ev = str(body.get("event_name", ""))
+    msg = body.get("message") or {}
+    ts = int(body.get("timestamp") or time.time() * 1000) / 1000
+    mid = str(msg.get("msg_id") or "")
+    if mid:
+        with _lock:
+            if mid in _seen:
+                return
+            _seen[mid] = 1
+            while len(_seen) > 2000:
+                _seen.popitem(last=False)
+    sender = str((body.get("sender") or {}).get("id", ""))
+    recip = str((body.get("recipient") or {}).get("id", ""))
+    if ev.startswith("user_send_"):
+        _on_user(recip, sender, ts, ev, str(msg.get("text") or ""))
+    elif ev.startswith("oa_send_"):
+        _on_oa(sender, recip, ts, str(msg.get("text") or ""))
+
+
+def _on_user(oa: str, uid: str, ts: float, ev: str, text: str):
+    c = cfg()
+    if not uid or c["mode"] == "off" or oa not in (c.get("oa_on") or []):
+        return
+    key = oa + ":" + uid
+    with _lock:
+        conv = _convs.get(key)
+        new = conv is None or ts - conv["last"] > c["gap_min"] * 60
+        if new:
+            if conv:
+                _close(conv)
+            group = _ab_group(uid) if c["mode"] == "ab" else ("control" if c["mode"] == "measure" else "bot")
+            conv = _convs[key] = {"oa": oa, "uid": uid, "start": ts, "last": ts, "texts": [], "group": group,
+                                  "mode": c["mode"], "bot_at": None, "bot_kind": None, "agent_at": None,
+                                  "status": "pending" if group == "bot" else "control",
+                                  "id": secrets.token_hex(4), "kw": [], "kw_from": 0, "auto": 0}
+            _log_event("PH mở hội thoại", uid, text or ev)
+        conv["last"] = ts
+        if text:
+            conv["texts"].append(text[:500])
+        # tin tiếp theo khi TVV chưa vào: kiểm từ khoá (gom các tin trong delay_s, chỉ lần hẹn giờ cuối mới chạy)
+        follow = (not new and text and conv["group"] == "bot" and conv["agent_at"] is None
+                  and conv["status"] in ("bot_sent", "error") and conv["auto"] < MAX_AUTO)
+        if follow:
+            conv["kw_tok"] = tok = secrets.token_hex(4)
+    wait = max(0, c["delay_s"] - max(0, time.time() - ts))
+    if new and conv["group"] == "bot":
+        t = threading.Timer(wait, _maybe_send, (key, conv["id"]))
+    elif follow:
+        t = threading.Timer(wait, _kw_followup, (key, conv["id"], tok))
+    else:
+        return
+    t.daemon = True
+    t.start()
+
+
+def _on_oa(oa: str, uid: str, ts: float, text: str):
+    key = oa + ":" + uid
+    with _lock:
+        if any(t == text and abs(ts - at) < 180 for t, at in _own.get(key) or []):
+            return                               # chính tin bot vừa gửi
+        conv = _convs.get(key)
+        if not conv:
+            return
+        if conv["agent_at"] is None and ts >= conv["start"]:
+            conv["agent_at"] = ts
+            if conv["status"] in ("pending", "sending"):
+                conv["status"] = "agent_first"   # tư vấn viên trả lời trước khi bot kịp gửi
+            _log_event("Tư vấn viên trả lời", uid, f"sau {int(ts - conv['start'])} giây")
+        conv["last"] = max(conv["last"], ts)
+
+
+def _maybe_send(key: str, conv_id: str):
+    c = cfg()
+    with _lock:
+        conv = _convs.get(key)
+        if not conv or conv["id"] != conv_id or conv["status"] != "pending" or conv["agent_at"] is not None:
+            return
+        joined = "\n".join(conv["texts"])
+        m = match_quick(joined, conv["oa"])
+        if m:                                    # khớp từ khoá → gửi chat nhanh thay câu chào chung
+            kind, text = "kw", m[0]["text"]
+            conv["kw"].append(m[0]["title"])
+            label = f"chat nhanh “{m[0]['title']}” (từ khoá: {m[1]})"
+        elif not _in_hours(c, time.time()):
+            kind, text, label = "off", c["tpl_off"].replace("{hours}", c.get("hours") or ""), "ngoài giờ"
+        elif PHONE_RE.search(joined) or EMAIL_RE.search(joined):
+            kind, text, label = "ack", c["tpl_ack"], "xác nhận"
+        else:
+            kind, text, label = "ask", c["tpl_ask"], "xin thông tin"
+        conv["status"] = "sending"
+        conv["kw_from"] = len(conv["texts"])
+        conv["auto"] += 1
+        if m:
+            conv.setdefault("kw_ids", []).append(m[0]["id"])
+    ok = _send(key, conv, text, "Bot gửi tin đầu", label)
+    with _lock:
+        if ok:
+            conv.update(bot_at=time.time(), bot_kind=kind)
+            if conv["status"] == "sending":
+                conv["status"] = "bot_sent"
+        else:
+            conv["status"] = "error"
+
+
+def _kw_followup(key: str, conv_id: str, tok: str):
+    """PH nhắn thêm khi TVV chưa vào: khớp từ khoá chat nhanh (chưa gửi trong hội thoại này) thì gửi."""
+    with _lock:
+        conv = _convs.get(key)
+        if (not conv or conv["id"] != conv_id or conv.get("kw_tok") != tok or conv["agent_at"] is not None
+                or conv["auto"] >= MAX_AUTO):
+            return
+        new_text = "\n".join(conv["texts"][conv["kw_from"]:])
+        conv["kw_from"] = len(conv["texts"])
+        m = match_quick(new_text, conv["oa"], used=conv.get("kw_ids") or [])
+        if not m:
+            return
+        conv["auto"] += 1
+        conv.setdefault("kw_ids", []).append(m[0]["id"])
+        conv["kw"].append(m[0]["title"])
+    _send(key, conv, m[0]["text"], "Bot gửi chat nhanh", f"“{m[0]['title']}” (từ khoá: {m[1]})")
+
+
+def _send(key: str, conv: dict, text: str, what: str, label: str) -> bool:
+    with _lock:
+        _own[key] = ((_own.get(key) or []) + [(text, time.time())])[-5:]
+    con = db.connect()
+    try:
+        send_text(con, conv["oa"], conv["uid"], text)
+        _log_event(what, conv["uid"], label)
+        return True
+    except Exception as e:  # noqa: BLE001 — lỗi gửi không được làm hỏng webhook
+        with _lock:
+            conv["error"] = str(e)[:200]
+        _log_event("Lỗi gửi", conv["uid"], str(e))
+        print(f"[zalo_oa] Lỗi gửi tin: {e}")
+        return False
+    finally:
+        con.close()
+
+
+# ---------------------------------------------------------------- số liệu
+def _load_stats():
+    global _stats
+    if _stats is None:
+        con = db.connect()
+        try:
+            _stats = json.loads(db.get_setting(con, "zalo_oa_stats", "") or "[]")
+        except ValueError:
+            _stats = []
+        finally:
+            con.close()
+    return _stats
+
+
+def _record(conv: dict) -> dict:
+    s = conv["start"]
+    return {"id": conv["id"], "oa": conv["oa"], "user": _mask(conv["uid"]), "start": int(s), "mode": conv["mode"],
+            "group": conv["group"], "status": conv["status"], "bot_kind": conv["bot_kind"],
+            "bot_s": round(conv["bot_at"] - s) if conv["bot_at"] else None,
+            "agent_s": round(conv["agent_at"] - s) if conv["agent_at"] else None,
+            "msg": (conv["texts"][0] if conv["texts"] else "")[:80], "kw": list(conv.get("kw") or [])}
+
+
+def _close(conv: dict):
+    global _dirty
+    st = _load_stats()
+    st.append(_record(conv))
+    del st[:-MAX_STATS]
+    _dirty = True
+
+
+def flush(force: bool = False, close_all: bool = False):
+    """Đóng các hội thoại đã im lặng quá gap_min (close_all: đóng hết, khi tắt server) và ghi số liệu xuống DB."""
+    global _dirty
+    c = cfg()
+    now = time.time()
+    with _lock:
+        if close_all and _convs:
+            _load_stats()
+        for key, conv in list(_convs.items()):
+            if close_all or now - conv["last"] > c["gap_min"] * 60:
+                _close(conv)
+                _convs.pop(key, None)
+                _own.pop(key, None)
+        if not (_dirty or force) or _stats is None:
+            return
+        data = db.dumps(_stats)
+        _dirty = False
+    con = db.connect()
+    try:
+        db.set_setting(con, "zalo_oa_stats", data)
+        con.commit()
+    finally:
+        con.close()
+
+
+def _flusher():
+    while True:
+        time.sleep(600)
+        try:
+            flush()
+        except Exception as e:  # noqa: BLE001
+            print(f"[zalo_oa] Lỗi ghi số liệu: {e}")
+
+
+def start():
+    threading.Thread(target=_flusher, daemon=True).start()
+
+
+def _median(xs):
+    xs = sorted(xs)
+    if not xs:
+        return None
+    n = len(xs)
+    return xs[n // 2] if n % 2 else round((xs[n // 2 - 1] + xs[n // 2]) / 2)
+
+
+def _summary(recs: list[dict], sla: int = 300) -> dict:
+    n = len(recs)
+    agent = [r["agent_s"] for r in recs if r["agent_s"] is not None]
+    first = [min(x for x in (r["bot_s"], r["agent_s"]) if x is not None) for r in recs
+             if r["bot_s"] is not None or r["agent_s"] is not None]
+    return {"n": n, "bot_sent": sum(1 for r in recs if r["bot_s"] is not None),
+            "agent_replied": len(agent),
+            "agent_median_s": _median(agent),
+            "agent_in_sla": sum(1 for x in agent if x <= sla),
+            "first_median_s": _median(first),
+            "first_in_sla": sum(1 for x in first if x <= sla)}
+
+
+def status(con, days: int = 7) -> dict:
+    c = cfg()
+    cr = creds(con)
+    since = time.time() - days * 86400
+    with _lock:
+        recs = [r for r in _load_stats() if r["start"] >= since]
+        open_ = [_record(v) for v in _convs.values()]
+        events = list(reversed(_events))
+    allr = [r for r in recs + open_ if r["status"] != "pending" or time.time() - r["start"] > 600]
+    toks = _tokens(con)
+    oas = [{"id": k, "name": v.get("name") or k, "exp": v.get("exp", 0), "on": k in (c.get("oa_on") or [])}
+           for k, v in toks.items()]
+    hits: dict[str, int] = {}
+    for r in recs + open_:
+        for t in r.get("kw") or []:
+            hits[t] = hits.get(t, 0) + 1
+    return {
+        "quick": quick_list(), "quick_hits": hits,
+        "cfg": c, "app_id": cr["app_id"], "has_secret": bool(cr["app_secret"]),
+        "has_webhook_secret": bool(cr["webhook_secret"]), "verify": db.get_setting(con, "zalo_oa_verify", ""),
+        "oas": oas,
+        "webhook_url": PUBLIC_URL + "/api/zalo/webhook", "callback_url": PUBLIC_URL + "/api/zalo/oauth",
+        "summary": {"bot": _summary([r for r in allr if r["group"] == "bot"]),
+                    "control": _summary([r for r in allr if r["group"] == "control"])},
+        "recent": sorted(recs + open_, key=lambda r: -r["start"])[:100],
+        "events": events,
+    }

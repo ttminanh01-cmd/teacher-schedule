@@ -50,11 +50,26 @@ python -m server.import_sheet --reset --password <mật khẩu ban đầu cho CT
   - Video thao tác CRM: link Drive thư mục / video, kênh YouTube video hướng dẫn PH
   - Tab tự thêm: Tên tab + link (video / playlist / kênh YouTube, tệp / thư mục Drive, Google Docs/Sheets/Slides); sửa, xoá, đổi thứ tự. CTV xem ở Tra cứu → Tài liệu
 
+## Bot Zalo OA (Quản trị → Bot Zalo OA)
+
+Tự gửi tin đầu tiên khi phụ huynh mở hội thoại mới trên Zalo OA (giữ SLA tin đầu < 5 phút khi CRM chia hội thoại cho TVV).
+PH chưa gửi SĐT/email → mẫu xin thông tin; đã có → mẫu xác nhận; ngoài giờ → mẫu ngoài giờ. TVV trả lời trong lúc bot chờ thì bot không gửi.
+**Chat nhanh & từ khoá**: thêm mẫu (tên, từ khoá, nội dung, OA áp dụng). Tin PH chứa từ khoá (không phân biệt dấu) → gửi mẫu đó; tin đầu khớp thì thay câu chào chung, tin sau chỉ gửi khi TVV chưa vào (mỗi mẫu 1 lần/hội thoại, tối đa 3 tin tự động). Mẫu đứng trên được ưu tiên; có ô "Thử khớp".
+Chế độ: Tắt / Chỉ đo / A/B (bot trả lời 1/2 số PH) / Bật hết. Trang hiển thị % tin đầu ≤ 5 phút của nhóm có bot và nhóm đối chứng.
+
+Cài đặt (một lần):
+1. developers.zalo.me → tạo app → thêm sản phẩm Official Account; Callback URL = `https://cong-ctv.onrender.com/api/zalo/oauth`.
+2. Xác thực domain: nhập mã Zalo cấp vào trang Bot Zalo OA (portal tự phục vụ `/zalo_verifier<MÃ>.html`).
+3. Webhook URL = `https://cong-ctv.onrender.com/api/zalo/webhook`, bật sự kiện "Người dùng gửi tin nhắn" + "OA gửi tin nhắn"; chép OA Secret Key vào trang.
+4. Nhập App ID + Secret Key → bấm **Kết nối OA** (làm cho từng OA) → tick OA → chọn chế độ → Lưu.
+App mới chỉ thêm webhook riêng, không đụng webhook của CRM. Khoá lưu trong bảng settings, không ghi vào code.
+
 ## Cấu trúc
 
 ```
 server/app.py     API (FastAPI)
 server/db.py      Schema SQLite, dữ liệu mẫu, hằng số (phạt muộn, giờ mở check-in)
+server/zalo_oa.py Bot Zalo OA: webhook, gửi tin đầu, số liệu SLA
 server/handbook.py Đọc Google Sheet cho Cẩm nang (cache 5 phút)
 server/import_sheet.py Nhập CTV, lịch trực, đăng ký, lỗi QC từ sheet vận hành
 static/ctv.html   + js/ctv.js     giao diện CTV

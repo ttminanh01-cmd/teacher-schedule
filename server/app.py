@@ -17,7 +17,7 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import autoschedule, crm_videos, db, docs, handbook, ican, milo, milo_mail, notify, presence, sheet_sync, yt_videos
+from . import autoschedule, crm_videos, db, docs, handbook, ican, milo, milo_mail, notify, presence, sheet_sync, yt_videos, zalo_oa
 from .db import dumps, now_str, row, rows
 
 STATIC = os.path.join(os.path.dirname(__file__), "..", "static")
@@ -74,8 +74,8 @@ def current_user(request: Request, authorization: str = Header(default=""), con=
 # chỉ được GHI ở QC CTV + Lỗi QC (và "Xem như CTV"). Chấm công, đổi ca, duyệt lịch, nhật ký hệ thống: chỉ admin.
 SUB_READ = ("/api/admin/dashboard", "/api/admin/users", "/api/admin/catalog", "/api/admin/availability", "/api/admin/schedules",
             "/api/admin/week", "/api/admin/month", "/api/admin/salary", "/api/admin/qc", "/api/admin/pip",
-            "/api/admin/docs", "/api/admin/handbook")
-SUB_WRITE = ("/api/admin/qc", "/api/admin/pip", "/api/admin/view-as", "/api/admin/handbook/edits")
+            "/api/admin/docs", "/api/admin/handbook", "/api/admin/zalo")
+SUB_WRITE = ("/api/admin/qc", "/api/admin/pip", "/api/admin/view-as", "/api/admin/handbook/edits", "/api/admin/zalo")
 STAFF = ("admin", "subadmin")
 
 
@@ -1144,6 +1144,119 @@ def handle_swap(sid: int, action: str, u=Depends(admin_user), con=Depends(get_co
     return out
 
 
+# ---------------------------------------------------------------- Zalo OA: bot gửi tin đầu hội thoại
+@app.post("/api/zalo/webhook")
+async def zalo_webhook(request: Request):
+    """Zalo gọi cho mọi tin PH gửi / OA gửi. Luôn trả 200 nhanh (Zalo gửi lại nếu lỗi)."""
+    raw = await request.body()
+    try:
+        body = json.loads(raw.decode("utf-8") or "{}")
+    except ValueError:
+        return {"ok": False}
+    con = db.connect()
+    try:
+        ok = zalo_oa.verify_signature(con, raw, body, request.headers.get("X-ZEvent-Signature", ""))
+    finally:
+        con.close()
+    if not ok:
+        err("Sai chữ ký", 403)
+    try:
+        zalo_oa.handle(body)
+    except Exception as e:  # noqa: BLE001
+        print(f"[zalo_oa] Lỗi xử lý webhook: {e}")
+    return {"ok": True}
+
+
+@app.get("/api/zalo/oauth")
+def zalo_oauth(code: str = "", state: str = "", oa_id: str = "", con=Depends(get_con)):
+    """Zalo chuyển về đây sau khi admin OA bấm Cho phép."""
+    try:
+        name = zalo_oa.oauth_callback(con, code, state, oa_id)
+        log(con, None, f"Kết nối Zalo OA {name}")
+        con.commit()
+        return RedirectResponse("/admin#zalo")
+    except Exception as e:  # noqa: BLE001
+        return Response(f"Kết nối Zalo OA thất bại: {e}", media_type="text/plain; charset=utf-8", status_code=400)
+
+
+@app.get("/api/admin/zalo")
+def zalo_status(days: int = 7, u=Depends(admin_user), con=Depends(get_con)):
+    return zalo_oa.status(con, max(1, min(days, 90)))
+
+
+@app.post("/api/admin/zalo")
+def zalo_save(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con)):
+    if u["role"] != "admin" and any(k in body for k in ("app_id", "app_secret", "webhook_secret", "verify")):
+        err("Chỉ admin được sửa thông tin app Zalo", 403)
+    try:
+        c = zalo_oa.save_cfg(con, body)
+    except (zalo_oa.ZaloError, ValueError) as e:
+        err(str(e))
+    log(con, u, f"Cập nhật bot Zalo OA (chế độ {c['mode']})")
+    return {"ok": True}
+
+
+@app.post("/api/admin/zalo/quick")
+def zalo_quick_save(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con)):
+    """Lưu cả danh sách chat nhanh (thứ tự trong danh sách = thứ tự ưu tiên khi khớp từ khoá)."""
+    try:
+        items = zalo_oa.save_quick(con, body.get("items") or [])
+    except zalo_oa.ZaloError as e:
+        err(str(e))
+    log(con, u, f"Cập nhật chat nhanh Zalo OA ({len(items)} mẫu)")
+    return {"ok": True, "items": items}
+
+
+@app.post("/api/admin/zalo/match")
+def zalo_quick_match(body: dict = Body(...), u=Depends(admin_user)):
+    """Thử: tin nhắn mẫu sẽ khớp chat nhanh nào."""
+    m = zalo_oa.match_quick(str(body.get("text") or ""), str(body.get("oa") or ""))
+    return {"match": m and {"title": m[0]["title"], "keyword": m[1], "text": m[0]["text"]}}
+
+
+@app.get("/api/admin/zalo/connect")
+def zalo_connect(u=Depends(admin_user), con=Depends(get_con)):
+    if u["role"] != "admin":
+        err("Chỉ admin được kết nối OA", 403)
+    try:
+        return {"url": zalo_oa.connect_url(con)}
+    except zalo_oa.ZaloError as e:
+        err(str(e))
+
+
+@app.delete("/api/admin/zalo/oa/{oa_id}")
+def zalo_disconnect(oa_id: str, u=Depends(admin_user), con=Depends(get_con)):
+    if u["role"] != "admin":
+        err("Chỉ admin được ngắt kết nối OA", 403)
+    zalo_oa.disconnect(con, oa_id)
+    log(con, u, f"Ngắt kết nối Zalo OA {oa_id}")
+    return {"ok": True}
+
+
+@app.post("/api/admin/zalo/test")
+def zalo_test(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con)):
+    if u["role"] != "admin":
+        err("Chỉ admin được gửi thử", 403)
+    """Gửi thử 1 tin tới user id (vd. Zalo của chính admin đã nhắn OA trong 48 giờ)."""
+    try:
+        zalo_oa.send_text(con, str(body.get("oa_id", "")), str(body.get("user_id", "")).strip(),
+                          str(body.get("text") or zalo_oa.cfg()["tpl_ask"]))
+    except Exception as e:  # noqa: BLE001
+        err(str(e))
+    return {"ok": True}
+
+
+@app.get("/zalo_verifier{code}.html")
+def zalo_verifier(code: str, con=Depends(get_con)):
+    """File xác thực domain cho app Zalo (Zalo cấp mã ở mục Xác thực domain)."""
+    want = db.get_setting(con, "zalo_oa_verify", "").strip()
+    if not want or not secrets.compare_digest(code, want):
+        err("Không tìm thấy", 404)
+    return Response(f'<html><head><meta property="zalo-platform-site-verification" content="{want}" /></head>'
+                    '<body>There Is No Limit To What You Can Accomplish Using Zalo!</body></html>',
+                    media_type="text/html")
+
+
 @app.post("/api/telegram/webhook")
 def telegram_webhook(body: dict = Body(...), x_telegram_bot_api_secret_token: str = Header(default=""),
                      con=Depends(get_con)):
@@ -2099,6 +2212,19 @@ def _week_scheduler():
 def start_week_scheduler():
     if os.environ.get("AUTO_SCHEDULE", "1") == "1":
         threading.Thread(target=_week_scheduler, daemon=True).start()
+
+
+@app.on_event("startup")
+def start_zalo_oa():
+    zalo_oa.start()
+
+
+@app.on_event("shutdown")
+def stop_zalo_oa():
+    try:
+        zalo_oa.flush(close_all=True)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 @app.on_event("startup")

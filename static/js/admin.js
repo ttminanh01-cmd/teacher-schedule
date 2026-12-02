@@ -1817,6 +1817,194 @@ function aDocsAsCTV(v, page = 'docs') {
   App.cleanup.push(() => v.classList.remove('content-embed'));
 }
 
+/* =========================================================
+   Bot Zalo OA — tự gửi tin đầu hội thoại (SLA tin đầu < 5 phút)
+   ========================================================= */
+const secText = x => x == null ? '—' : x < 60 ? `${x} giây` : `${Math.floor(x / 60)} phút${x % 60 ? ' ' + (x % 60) + ' giây' : ''}`;
+const ZALO_STATUS = {
+  bot_sent: ['green', 'Bot đã gửi'], agent_first: ['blue', 'TVV trả lời trước bot'], control: ['', 'Nhóm đối chứng'],
+  pending: ['amber', 'Đang chờ'], sending: ['amber', 'Đang gửi'], error: ['red', 'Lỗi gửi'],
+};
+const ZALO_KIND = { ask: 'xin thông tin', ack: 'xác nhận', off: 'ngoài giờ' };
+
+async function aZalo(v) {
+  let days = 7;
+  v.innerHTML = pageHead('Bot Zalo OA', 'Tự gửi tin đầu tiên khi phụ huynh mở hội thoại mới, để giữ SLA tin đầu dưới 5 phút. Đo thời gian phản hồi trước/sau khi bật.') + `<div id="zb">${loading(6)}</div>`;
+  const load = async () => {
+    const d = await api('/admin/zalo', { query: { days } });
+    const c = d.cfg;
+    const isAdmin = App.user.role === 'admin';
+    const pct = (a, b) => b ? Math.round(a * 100 / b) + '%' : '—';
+    const sumCard = (title, s, note) => `<div class="card card-pad"><h2 style="margin:0 0 4px">${title}</h2><div class="small muted" style="margin-bottom:12px">${note}</div>
+      <div class="stats" style="margin:0">
+        <div class="stat"><div class="label">Hội thoại</div><div class="value">${s.n}</div></div>
+        <div class="stat"><div class="label">Tin đầu (bot hoặc TVV) ≤ 5 phút</div><div class="value">${pct(s.first_in_sla, s.n)}</div><div class="small muted">trung vị ${secText(s.first_median_s)}</div></div>
+        <div class="stat"><div class="label">TVV trả lời ≤ 5 phút</div><div class="value">${pct(s.agent_in_sla, s.n)}</div><div class="small muted">trung vị ${secText(s.agent_median_s)}</div></div>
+        <div class="stat"><div class="label">Bot đã gửi</div><div class="value">${s.bot_sent}</div></div>
+      </div></div>`;
+    const modes = [['off', 'Tắt'], ['measure', 'Chỉ đo (bot không gửi): lấy số liệu nền'], ['ab', 'A/B: bot gửi cho 1/2 số phụ huynh để so sánh'], ['all', 'Bật cho tất cả']];
+    $('#zb').innerHTML = `
+      <div class="filters"><select class="input" id="zdays">${[1, 7, 14, 30, 90].map(n => `<option value="${n}" ${n === days ? 'selected' : ''}>${n} ngày gần nhất</option>`).join('')}</select>
+        <button class="btn" id="zreload">${icon('refresh')} Làm mới</button></div>
+      <div class="grid-2">${sumCard('Có bot', d.summary.bot, 'Hội thoại bot được phép gửi tin đầu')}${sumCard('Không bot (đối chứng)', d.summary.control, 'Chế độ A/B hoặc Chỉ đo: bot không gửi, chỉ ghi thời gian TVV trả lời')}</div>
+      <div class="card"><div class="card-head"><h2>Chat nhanh &amp; từ khoá</h2><button class="btn btn-primary btn-sm" id="qadd">${icon('plus')} Thêm chat nhanh</button></div>
+        <div class="card-pad small muted" style="padding-top:0">Tin PH chứa từ khoá (không phân biệt dấu, hoa thường) → bot gửi nội dung chat nhanh đó. Tin đầu khớp từ khoá thì gửi chat nhanh thay câu chào chung. Tin sau chỉ gửi khi TVV chưa vào trả lời; mỗi mẫu 1 lần/hội thoại, tối đa 3 tin tự động. Nhiều mẫu cùng khớp thì lấy mẫu đứng trên.</div>
+        <div id="qlist"></div>
+        <div class="card-pad" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-top:1px solid var(--border)">
+          <input class="input" id="qtest" placeholder="Thử: gõ một tin PH hay nhắn, vd. “cho mình hỏi học phí khoá IELTS”" style="flex:1;min-width:220px">
+          <button class="btn" id="qtestb">${icon('search')} Thử khớp</button>
+          <div id="qtestr" class="small" style="flex-basis:100%"></div>
+        </div></div>
+      <div class="grid-2">
+        <form class="card card-pad" id="zcfg">
+          <h2 style="margin-top:0">Cài đặt bot</h2>
+          <div class="field"><label>Chế độ</label><select class="input" name="mode">
+            ${modes.map(([k, l]) => `<option value="${k}" ${c.mode === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div class="field"><label>Chờ trước khi gửi (giây)</label><input class="input" type="number" name="delay_s" min="0" max="240" value="${c.delay_s}"><div class="small muted">Gom các tin PH gửi liền nhau; nếu TVV trả lời trong lúc chờ thì bot không gửi.</div></div>
+          <div class="field"><label>Tính là hội thoại mới khi PH im lặng quá (phút)</label><input class="input" type="number" name="gap_min" min="10" value="${c.gap_min}"></div>
+          <div class="field"><label>Giờ làm việc</label><input class="input" name="hours" value="${esc(c.hours)}" placeholder="08:30-22:00"><div class="small muted">Ngoài giờ dùng mẫu “Ngoài giờ”. Để trống = cả ngày.</div></div>
+          <div class="field"><label>Mẫu 1: PH chưa gửi SĐT / email (xin thông tin)</label><textarea class="input" name="tpl_ask" rows="6">${esc0(c.tpl_ask)}</textarea></div>
+          <div class="field"><label>Mẫu 2: PH đã có SĐT / email (chỉ xác nhận)</label><textarea class="input" name="tpl_ack" rows="3">${esc0(c.tpl_ack)}</textarea></div>
+          <div class="field"><label>Mẫu 3: Ngoài giờ ({hours} = giờ làm việc)</label><textarea class="input" name="tpl_off" rows="4">${esc0(c.tpl_off)}</textarea></div>
+          <button class="btn btn-primary">${icon('check')} Lưu cài đặt</button>
+        </form>
+        <div>
+          <div class="card card-pad"><h2 style="margin-top:0">OA đã kết nối</h2>
+            ${d.oas.length ? d.oas.map(o => `<label style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)">
+                <input type="checkbox" data-oa="${esc0(o.id)}" ${o.on ? 'checked' : ''}> <span style="flex:1"><b>${esc(o.name)}</b><br><span class="small muted">${esc(o.id)}</span></span>
+                ${isAdmin ? `<button type="button" class="btn btn-sm btn-ghost" data-unlink="${esc0(o.id)}">Ngắt</button>` : ''}</label>`).join('') + '<div class="small muted" style="margin-top:8px">Tick OA nào thì bot chạy trên OA đó (rồi bấm Lưu cài đặt). Nên thử 1 OA trước.</div>'
+              : emptyState('Chưa kết nối OA nào')}
+            ${isAdmin ? `<button type="button" class="btn" id="zconnect" style="margin-top:12px">${icon('plus')} Kết nối OA</button>
+            <div class="small muted" style="margin-top:6px">Đăng nhập Zalo của admin OA, chọn OA rồi bấm Cho phép. Làm lại cho từng OA.</div>` : '<div class="small muted" style="margin-top:8px">Kết nối / ngắt OA: chỉ tài khoản admin.</div>'}
+          </div>
+          <form class="card card-pad" id="zapp" ${isAdmin ? '' : 'hidden'}><h2 style="margin-top:0">App Zalo (developers.zalo.me)</h2>
+            <div class="field"><label>App ID</label><input class="input" name="app_id" value="${esc0(d.app_id)}"></div>
+            <div class="field"><label>Secret Key của app</label><input class="input" name="app_secret" type="password" autocomplete="off" placeholder="${d.has_secret ? '******** (đã lưu)' : ''}"></div>
+            <div class="field"><label>OA Secret Key (mục Webhook, để kiểm chữ ký)</label><input class="input" name="webhook_secret" type="password" autocomplete="off" placeholder="${d.has_webhook_secret ? '******** (đã lưu)' : 'Chưa nhập: webhook không được kiểm chữ ký'}"></div>
+            <div class="field"><label>Mã xác thực domain</label><input class="input" name="verify" value="${esc0(d.verify)}"><div class="small muted">Trang xác thực sẽ có ở ${esc(location.origin)}/zalo_verifier<b>MÃ</b>.html</div></div>
+            <div class="small" style="margin-bottom:12px;word-break:break-all">Webhook URL: <code>${esc(d.webhook_url)}</code><br>Callback URL (OAuth): <code>${esc(d.callback_url)}</code></div>
+            <button class="btn">${icon('check')} Lưu app</button>
+          </form>
+        </div>
+      </div>
+      <div class="card"><div class="card-head"><h2>Hội thoại gần đây</h2></div><div id="zrec"></div></div>
+      <div class="card"><div class="card-head"><h2>Sự kiện (từ lúc server khởi động)</h2></div><div id="zev"></div></div>`;
+    const oaName = id => (d.oas.find(o => o.id === id) || {}).name || id || '';
+    const hm = t => `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+    dataTable($('#zrec'), d.recent, [
+      { label: 'Lúc PH nhắn', render: r => { const t = new Date(r.start * 1000); return `${fmtDate(ymd(t))} ${hm(t)}`; } },
+      { label: 'OA / PH', render: r => `${esc(oaName(r.oa))}<br><span class="small muted">${esc(r.user)}</span>` },
+      { label: 'Tin đầu của PH', render: r => `<span class="small">${esc(r.msg || '(ảnh / sticker)')}</span>` },
+      { label: 'Bot gửi sau', render: r => r.bot_s != null ? `${secText(r.bot_s)}<br><span class="small muted">${r.bot_kind === 'kw' ? '' : ZALO_KIND[r.bot_kind] || ''}</span>${(r.kw || []).map(t => ` <span class="badge accent">${esc(t)}</span>`).join('')}` : '—' },
+      { label: 'TVV trả lời sau', render: r => r.agent_s != null ? (r.agent_s > 300 ? `<span class="badge red">${secText(r.agent_s)}</span>` : secText(r.agent_s)) : '—' },
+      { label: 'Trạng thái', render: r => { const [b, l] = ZALO_STATUS[r.status] || ['', r.status]; return `<span class="badge ${b}">${l}</span>`; } },
+    ], { pageSize: 20, empty: 'Chưa có hội thoại' });
+    $('#zev').innerHTML = d.events.length ? `<div style="padding:8px 20px">${d.events.map(e => `<div class="small" style="padding:4px 0">${hm(new Date(e.at * 1000))} · <b>${esc(e.kind)}</b> ${esc(e.user)} <span class="muted">${esc(e.note)}</span></div>`).join('')}</div>` : emptyState('Chưa có sự kiện');
+
+    /* ---- chat nhanh ---- */
+    let quick = d.quick.slice();
+    /* lưu cả danh sách; lỗi thì trả danh sách về như trước. Trả true nếu lưu được */
+    const saveQuick = async (btn, msg, prev) => {
+      const ok = await run(btn, async () => {
+        const r = await api('/admin/zalo/quick', { method: 'POST', body: { items: quick } });
+        quick = r.items; d.quick = r.items; toast(msg || 'Đã lưu chat nhanh'); return true;
+      });
+      if (!ok && prev) quick = prev;
+      paintQuick();
+      return !!ok;
+    };
+    const paintQuick = () => {
+      $('#qlist').innerHTML = quick.length ? quick.map((q, i) => `<div style="display:flex;gap:12px;align-items:flex-start;padding:12px 20px;border-top:1px solid var(--border);${q.on ? '' : 'opacity:.55'}">
+          <div style="display:flex;flex-direction:column;gap:2px">
+            <button class="btn btn-sm btn-ghost btn-icon" data-qup="${i}" ${i ? '' : 'disabled'} aria-label="Lên">▲</button>
+            <button class="btn btn-sm btn-ghost btn-icon" data-qdown="${i}" ${i < quick.length - 1 ? '' : 'disabled'} aria-label="Xuống">▼</button></div>
+          <div style="flex:1;min-width:0">
+            <div><b>${esc(q.title)}</b> ${q.on ? '' : '<span class="badge">Đang tắt</span>'} <span class="badge blue">${d.quick_hits[q.title] || 0} lần gửi</span>
+              ${q.oa.length ? q.oa.map(id => `<span class="badge">${esc(oaName(id))}</span>`).join(' ') : '<span class="badge">Mọi OA</span>'}</div>
+            <div style="margin:6px 0;display:flex;gap:4px;flex-wrap:wrap">${q.keywords.length ? q.keywords.map(k => `<span class="badge accent">${esc(k)}</span>`).join('') : '<span class="small muted">Chưa có từ khoá (chỉ lưu mẫu, bot không tự gửi)</span>'}</div>
+            <div class="small muted" style="white-space:pre-wrap">${esc(q.text.length > 220 ? q.text.slice(0, 220) + '…' : q.text)}</div>
+          </div>
+          <div style="display:flex;gap:4px"><button class="btn btn-sm" data-qedit="${i}">${icon('edit')}</button>
+            <button class="btn btn-sm" data-qcopy="${i}" aria-label="Sao chép nội dung">${icon('copy')}</button>
+            <button class="btn btn-sm btn-ghost" data-qdel="${i}" aria-label="Xoá">${icon('x')}</button></div></div>`).join('')
+        : emptyState('Chưa có chat nhanh nào. Bấm “Thêm chat nhanh”.');
+    };
+    const editQuick = idx => {
+      const q = idx == null ? { title: '', text: '', keywords: [], oa: [], on: true } : quick[idx];
+      modal({
+        title: idx == null ? 'Thêm chat nhanh' : 'Sửa chat nhanh', wide: true,
+        body: `<div class="field"><label>Tên (để nhận biết)</label><input class="input" id="q-title" value="${esc0(q.title)}" placeholder="VD: Học phí IELTS"></div>
+          <div class="field"><label>Từ khoá (cách nhau dấu phẩy)</label><input class="input" id="q-kw" value="${esc0(q.keywords.join(', '))}" placeholder="học phí, bao nhiêu tiền, giá khoá học"><div class="small muted">Gõ có dấu hay không dấu đều được: “hoc phi” khớp “Học phí?”. Khớp theo cụm từ nguyên vẹn.</div></div>
+          <div class="field"><label>Nội dung bot gửi</label><textarea class="input" id="q-text" rows="8">${esc0(q.text)}</textarea></div>
+          <div class="field"><label>Áp dụng cho OA</label>${d.oas.length ? d.oas.map(o => `<label style="display:inline-flex;gap:6px;align-items:center;margin-right:14px"><input type="checkbox" class="q-oa" value="${esc0(o.id)}" ${q.oa.includes(o.id) ? 'checked' : ''}> ${esc(o.name)}</label>`).join('') + '<div class="small muted">Không tick OA nào = áp dụng cho mọi OA.</div>' : '<div class="small muted">Chưa kết nối OA: áp dụng cho mọi OA.</div>'}</div>
+          <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="q-on" ${q.on ? 'checked' : ''}> Bật (bot tự gửi khi khớp từ khoá)</label>`,
+        footer: `<button class="btn" data-close>Huỷ</button><button class="btn btn-primary" id="q-ok">Lưu</button>`,
+        onOpen(el, close) {
+          $('#q-ok', el).onclick = e => {
+            const item = { ...q, title: $('#q-title', el).value.trim(), text: $('#q-text', el).value.trim(),
+              keywords: $('#q-kw', el).value.split(',').map(s => s.trim()).filter(Boolean),
+              oa: $$('.q-oa', el).filter(x => x.checked).map(x => x.value), on: $('#q-on', el).checked };
+            if (!item.title || !item.text) return toast('Nhập tên và nội dung', 'error');
+            const prev = quick.slice();
+            if (idx == null) quick.push(item); else quick[idx] = item;
+            saveQuick(e.currentTarget, idx == null ? 'Đã thêm chat nhanh' : 'Đã lưu', prev).then(ok => ok && close());
+          };
+        },
+      });
+    };
+    paintQuick();
+    $('#qadd').onclick = () => editQuick(null);
+    $('#qlist').onclick = async e => {
+      const b = e.target.closest('button'); if (!b) return;
+      const ds = b.dataset;
+      if (ds.qedit != null) return editQuick(+ds.qedit);
+      if (ds.qcopy != null) { try { await navigator.clipboard.writeText(quick[+ds.qcopy].text); toast('Đã sao chép nội dung'); } catch (_) { toast('Không sao chép được', 'error'); } return; }
+      if (ds.qdel != null) {
+        if (!(await confirmDialog('Xoá chat nhanh?', `“${quick[+ds.qdel].title}” sẽ bị xoá.`, 'Xoá', true))) return;
+        const prev = quick.slice();
+        quick.splice(+ds.qdel, 1); return saveQuick(null, 'Đã xoá', prev);
+      }
+      const i = ds.qup != null ? +ds.qup : ds.qdown != null ? +ds.qdown : null;
+      if (i == null) return;
+      const j = ds.qup != null ? i - 1 : i + 1;
+      const prev = quick.slice();
+      [quick[i], quick[j]] = [quick[j], quick[i]];
+      saveQuick(null, 'Đã đổi thứ tự', prev);
+    };
+    const testMatch = () => run($('#qtestb'), async () => {
+      const r = await api('/admin/zalo/match', { method: 'POST', body: { text: $('#qtest').value } });
+      $('#qtestr').innerHTML = r.match ? `Khớp <b>${esc(r.match.title)}</b> (từ khoá “${esc(r.match.keyword)}”). Bot sẽ gửi:<div class="muted" style="white-space:pre-wrap;margin-top:4px">${esc(r.match.text)}</div>`
+        : '<span class="muted">Không khớp chat nhanh nào: bot dùng câu chào chung (với tin đầu) hoặc không gửi (với tin sau).</span>';
+    });
+    $('#qtestb').onclick = testMatch;
+    $('#qtest').onkeydown = e => { if (e.key === 'Enter') testMatch(); };
+
+    $('#zdays').onchange = e => { days = +e.target.value; load(); };
+    $('#zreload').onclick = () => load();
+    $('#zcfg').onsubmit = e => {
+      e.preventDefault(); const f = e.target;
+      const body = { mode: f.mode.value, delay_s: +f.delay_s.value, gap_min: +f.gap_min.value, hours: f.hours.value,
+        tpl_ask: f.tpl_ask.value, tpl_ack: f.tpl_ack.value, tpl_off: f.tpl_off.value,
+        oa_on: $$('[data-oa]').filter(x => x.checked).map(x => x.dataset.oa) };
+      run(e.submitter, async () => { await api('/admin/zalo', { method: 'POST', body }); toast('Đã lưu cài đặt bot'); load(); });
+    };
+    $('#zapp').onsubmit = e => {
+      e.preventDefault(); const f = e.target;
+      const body = { app_id: f.app_id.value, verify: f.verify.value };
+      if (f.app_secret.value) body.app_secret = f.app_secret.value;
+      if (f.webhook_secret.value) body.webhook_secret = f.webhook_secret.value;
+      run(e.submitter, async () => { await api('/admin/zalo', { method: 'POST', body }); toast('Đã lưu app Zalo'); load(); });
+    };
+    if (isAdmin) $('#zconnect').onclick = e => run(e.currentTarget, async () => { const r = await api('/admin/zalo/connect'); location.href = r.url; });
+    $$('[data-unlink]').forEach(b => b.onclick = async ev => {
+      ev.preventDefault();
+      if (!(await confirmDialog('Ngắt kết nối OA?', 'Bot sẽ không gửi tin trên OA này nữa.', 'Ngắt', true))) return;
+      run(b, async () => { await api(`/admin/zalo/oa/${encodeURIComponent(b.dataset.unlink)}`, { method: 'DELETE' }); load(); });
+    });
+  };
+  load();
+}
+
 /* ---------- khởi động ---------- */
 App.start({
   role: 'admin', brand: 'Cổng CTV', subtitle: 'Quản trị', loginHint: 'Khu vực dành cho quản lý.',
@@ -1839,6 +2027,7 @@ App.start({
       { id: 'handbook', only: ['subadmin'], label: 'Cẩm nang', icon: 'book', render: v => aDocsAsCTV(v, 'handbook') },
       { id: 'crm', only: ['subadmin'], label: 'Thao tác ở CRM', icon: 'video', render: v => aDocsAsCTV(v, 'crm') },
       { id: 'docs', roles: ['subadmin'], label: 'Document', icon: 'file', render: v => App.user.role === 'subadmin' ? aDocsAsCTV(v) : aDocs(v) },
+      { id: 'zalo', roles: ['subadmin'], write: ['subadmin'], label: 'Bot Zalo OA', icon: 'message', render: aZalo },
       { id: 'notifications', label: 'Thông báo', icon: 'bell', render: aNotifications },
       { id: 'logs', label: 'Nhật ký hệ thống', icon: 'list', render: aLogs },
     ] },
