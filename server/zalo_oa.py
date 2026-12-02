@@ -50,7 +50,9 @@ DEFAULT_CFG = {
     "test_only": True,      # chế độ thử: chỉ trả lời user trong test_users
     "test_users": [],       # [{"oa", "uid", "note"}] — user id Zalo theo từng OA
     "history_days": 3,      # tin đầu chưa có SĐT/mã HV → xem tin PH đã nhắn trong N ngày gần nhất (0 = tắt)
-    "code_prefixes": "",    # mã học viên đứng một mình bắt đầu bằng (vd. "HV, SPW"), cách nhau dấu phẩy
+    "code_prefixes": "",
+    "kw_ask": True,         # chat nhanh + PH chưa có SĐT/mã HV → ghép thêm câu xin thông tin (cùng 1 tin)
+    "tpl_kw_ask": "PH cho TT xin Mã học viên hoặc Số điện thoại đăng ký khóa học để TT kiểm tra nhanh nhất ạ.",    # mã học viên đứng một mình bắt đầu bằng (vd. "HV, SPW"), cách nhau dấu phẩy
     "tpl_ask": ("Dạ trung tâm đã nhận được tin nhắn của Phụ huynh ạ. Để tư vấn viên hỗ trợ nhanh nhất, "
                 "PH vui lòng gửi giúp trung tâm:\n- Họ tên học sinh\n- Số điện thoại đăng ký học\n"
                 "- Vấn đề PH cần hỗ trợ\nTư vấn viên sẽ phản hồi PH ngay trong ít phút ạ."),
@@ -111,6 +113,10 @@ def save_cfg(con, body: dict) -> dict:
     c = {**cfg()}
     if body.get("mode") in ("off", "all", "ab", "measure"):
         c["mode"] = body["mode"]
+    if "kw_ask" in body:
+        c["kw_ask"] = bool(body["kw_ask"])
+    if "tpl_kw_ask" in body:
+        c["tpl_kw_ask"] = str(body["tpl_kw_ask"]).strip() or DEFAULT_CFG["tpl_kw_ask"]
     if "code_prefixes" in body:
         c["code_prefixes"] = ", ".join(x.strip() for x in str(body["code_prefixes"]).split(",") if x.strip())[:200]
     for k, lo, hi in (("delay_s", 0, 240), ("gap_min", 10, 7 * 24 * 60), ("history_days", 0, 7)):
@@ -134,7 +140,7 @@ def save_cfg(con, body: dict) -> dict:
     if isinstance(body.get("oa_on"), list):
         c["oa_on"] = [str(x) for x in body["oa_on"]]
     for k in ("tpl_ask", "tpl_ack", "tpl_off"):
-        if k in body:
+        if k in body and k != "tpl_kw_ask":
             c[k] = str(body[k]).strip() or DEFAULT_CFG[k]
     db.set_setting(con, "zalo_oa_cfg", db.dumps({k: c[k] for k in DEFAULT_CFG}))
     for k, key in (("app_id", "zalo_oa_app_id"), ("app_secret", "zalo_oa_app_secret"),
@@ -470,6 +476,18 @@ def has_info(c: dict, text: str) -> str:
     return ""
 
 
+def asks_info(text: str) -> bool:
+    f = f" {fold(text)} "
+    return any(k in f for k in (" so dien thoai", " sdt ", " ma hoc vien", " ma hv", " email "))
+
+
+def _kw_text(c: dict, q: dict, info: str) -> tuple[str, bool]:
+    """Nội dung chat nhanh; PH chưa có SĐT/mã HV và mẫu chưa tự xin → ghép câu xin thông tin."""
+    if c.get("kw_ask", True) and not info and not asks_info(q["text"]):
+        return q["text"].rstrip() + "\n" + (c.get("tpl_kw_ask") or DEFAULT_CFG["tpl_kw_ask"]), True
+    return q["text"], False
+
+
 def history_texts(con, oa: str, uid: str, days: int, skip_after: float) -> list[str]:
     """Tin PH đã nhắn cho OA trong `days` ngày (trước lúc mở hội thoại hiện tại). Lỗi → ZaloError."""
     since = time.time() - days * 86400
@@ -509,7 +527,7 @@ def _maybe_send(key: str, conv_id: str):
         info = has_info(c, joined)
         conv["status"] = "checking"
     # tin hiện tại chưa có SĐT / mã HV → xem lịch sử N ngày (gọi API ngoài khoá)
-    if not m and in_hours and not info and c.get("history_days"):
+    if (m or in_hours) and not info and c.get("history_days"):
         con = db.connect()
         try:
             hist = history_texts(con, conv["oa"], conv["uid"], int(c["history_days"]), conv["start"] - 1)
@@ -524,19 +542,23 @@ def _maybe_send(key: str, conv_id: str):
             if conv["status"] == "checking":
                 conv["status"] = "agent_first"
             return
+        if info:
+            conv["info"] = info
         if m:                                    # khớp từ khoá → gửi chat nhanh thay câu chào chung
-            kind, text = "kw", m[0]["text"]
+            kind = "kw"
+            text, asked = _kw_text(c, m[0], info)
             conv["kw"].append(m[0]["title"])
-            label = f"chat nhanh “{m[0]['title']}” (từ khoá: {m[1]})"
+            label = f"chat nhanh “{m[0]['title']}” (từ khoá: {m[1]})" + (" + xin thông tin" if asked else "")
         elif not in_hours:
             kind, text, label = "off", c["tpl_off"].replace("{hours}", c.get("hours") or ""), "ngoài giờ"
         elif info:
             kind, text = "ack", c["tpl_ack"]
             label = "xác nhận (" + {"hist": f"thấy thông tin HV trong tin {c['history_days']} ngày gần nhất",
                                     "sdt": "có SĐT", "email": "có email", "ma_hv": "có mã HV"}[info] + ")"
-            conv["info"] = info
         else:
             kind, text, label = "ask", c["tpl_ask"], "xin thông tin"
+        if kind == "ask" or kind == "off" or (kind == "kw" and asked) or (kind == "kw" and asks_info(text)):
+            conv["asked"] = True
         conv["status"] = "sending"
         conv["kw_from"] = len(conv["texts"])
         conv["auto"] += 1
@@ -567,7 +589,15 @@ def _kw_followup(key: str, conv_id: str, tok: str):
         conv["auto"] += 1
         conv.setdefault("kw_ids", []).append(m[0]["id"])
         conv["kw"].append(m[0]["title"])
-    _send(key, conv, m[0]["text"], "Bot gửi chat nhanh", f"“{m[0]['title']}” (từ khoá: {m[1]})")
+        c = cfg()
+        info = conv.get("info") or has_info(c, "\n".join(conv["texts"]))
+        # đã xin thông tin ở tin trước của bot (mẫu 1 hoặc chat nhanh có xin) thì không xin lại
+        if conv.get("asked"):
+            info = info or "asked"
+        text, asked = _kw_text(c, m[0], info)
+        if asked:
+            conv["asked"] = True
+    _send(key, conv, text, "Bot gửi chat nhanh", f"“{m[0]['title']}” (từ khoá: {m[1]})" + (" + xin thông tin" if asked else ""))
 
 
 def _send(key: str, conv: dict, text: str, what: str, label: str) -> bool:

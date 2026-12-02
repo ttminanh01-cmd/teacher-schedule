@@ -1878,6 +1878,11 @@ async function aZalo(v) {
           </div>
           <div class="field"><label>Giờ làm việc</label><input class="input" name="hours" value="${esc(c.hours)}" placeholder="08:30-22:00"><div class="small muted">Ngoài giờ dùng mẫu “Ngoài giờ”. Để trống = cả ngày.</div></div>
           <div class="field"><label>Mẫu 1: PH chưa gửi SĐT / email (xin thông tin)</label><textarea class="input" name="tpl_ask" rows="6">${esc0(c.tpl_ask)}</textarea></div>
+          <div class="field" style="padding:12px;border:1px solid var(--border);border-radius:10px">
+            <label style="display:flex;gap:8px;align-items:center;font-weight:600"><input type="checkbox" name="kw_ask" ${c.kw_ask !== false ? 'checked' : ''}> Chat nhanh: PH chưa gửi SĐT / mã HV thì ghép thêm câu xin thông tin</label>
+            <textarea class="input" name="tpl_kw_ask" rows="2" style="margin-top:8px">${esc0(c.tpl_kw_ask || '')}</textarea>
+            <div class="small muted" style="margin-top:4px">Gửi chung 1 tin, sau nội dung chat nhanh. Chat nhanh nào đã tự xin SĐT / mã HV thì không ghép.</div>
+          </div>
           <div class="field"><label>Mẫu 2: PH đã có SĐT / email (chỉ xác nhận)</label><textarea class="input" name="tpl_ack" rows="3">${esc0(c.tpl_ack)}</textarea></div>
           <div class="field"><label>Mẫu 3: Ngoài giờ ({hours} = giờ làm việc)</label><textarea class="input" name="tpl_off" rows="4">${esc0(c.tpl_off)}</textarea></div>
           <button class="btn btn-primary">${icon('check')} Lưu cài đặt</button>
@@ -2073,6 +2078,7 @@ async function aZalo(v) {
       e.preventDefault(); const f = e.target;
       const body = { mode: f.mode.value, delay_s: +f.delay_s.value, gap_min: +f.gap_min.value, hours: f.hours.value,
         test_only: f.test_only.checked, history_days: +f.history_days.value, code_prefixes: f.code_prefixes.value,
+        kw_ask: f.kw_ask.checked, tpl_kw_ask: f.tpl_kw_ask.value,
         tpl_ask: f.tpl_ask.value, tpl_ack: f.tpl_ack.value, tpl_off: f.tpl_off.value,
         oa_on: $$('[data-oa]').filter(x => x.checked).map(x => x.dataset.oa) };
       run(e.submitter, async () => { await api('/admin/zalo', { method: 'POST', body }); toast('Đã lưu cài đặt bot'); load(); });
