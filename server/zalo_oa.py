@@ -49,6 +49,8 @@ DEFAULT_CFG = {
     "oa_on": [],            # OA id được bật bot (OA đã kết nối nhưng chưa bật thì bỏ qua)
     "test_only": True,      # chế độ thử: chỉ trả lời user trong test_users
     "test_users": [],       # [{"oa", "uid", "note"}] — user id Zalo theo từng OA
+    "history_days": 3,      # tin đầu chưa có SĐT/mã HV → xem tin PH đã nhắn trong N ngày gần nhất (0 = tắt)
+    "code_prefixes": "",    # mã học viên đứng một mình bắt đầu bằng (vd. "HV, SPW"), cách nhau dấu phẩy
     "tpl_ask": ("Dạ trung tâm đã nhận được tin nhắn của Phụ huynh ạ. Để tư vấn viên hỗ trợ nhanh nhất, "
                 "PH vui lòng gửi giúp trung tâm:\n- Họ tên học sinh\n- Số điện thoại đăng ký học\n"
                 "- Vấn đề PH cần hỗ trợ\nTư vấn viên sẽ phản hồi PH ngay trong ít phút ạ."),
@@ -109,7 +111,9 @@ def save_cfg(con, body: dict) -> dict:
     c = {**cfg()}
     if body.get("mode") in ("off", "all", "ab", "measure"):
         c["mode"] = body["mode"]
-    for k, lo, hi in (("delay_s", 0, 240), ("gap_min", 10, 7 * 24 * 60)):
+    if "code_prefixes" in body:
+        c["code_prefixes"] = ", ".join(x.strip() for x in str(body["code_prefixes"]).split(",") if x.strip())[:200]
+    for k, lo, hi in (("delay_s", 0, 240), ("gap_min", 10, 7 * 24 * 60), ("history_days", 0, 7)):
         if k in body:
             c[k] = max(lo, min(hi, int(body[k] or 0)))
     if "hours" in body:
@@ -440,10 +444,57 @@ def _on_oa(oa: str, uid: str, ts: float, text: str):
             return
         if conv["agent_at"] is None and ts >= conv["start"]:
             conv["agent_at"] = ts
-            if conv["status"] in ("pending", "sending"):
+            if conv["status"] in ("pending", "checking", "sending"):
                 conv["status"] = "agent_first"   # tư vấn viên trả lời trước khi bot kịp gửi
             _log_event("Tư vấn viên trả lời", uid, f"sau {int(ts - conv['start'])} giây")
         conv["last"] = max(conv["last"], ts)
+
+
+# "mã HV 12345", "mã học viên: ABC123", "MHV: 123456" (đã bỏ dấu, chữ thường)
+CODE_RE = re.compile(r"\b(?:ma\s*(?:so\s*)?(?:hoc\s*vien|hv)|mhv)\s*(?:la\s*)?[:#\-]?\s*([a-z]*\d{3,}[a-z0-9]*)\b")
+
+
+def has_info(c: dict, text: str) -> str:
+    """'' nếu chưa có; còn lại: loại thông tin thấy được (sdt / email / ma_hv)."""
+    if PHONE_RE.search(text):
+        return "sdt"
+    if EMAIL_RE.search(text):
+        return "email"
+    f = fold(text)
+    if CODE_RE.search(f):
+        return "ma_hv"
+    for pre in (x.strip() for x in (c.get("code_prefixes") or "").split(",")):
+        fp = fold(pre).replace(" ", "")
+        if fp and re.search(rf"\b{re.escape(fp)}\s*\d{{3,}}\b", f):
+            return "ma_hv"
+    return ""
+
+
+def history_texts(con, oa: str, uid: str, days: int, skip_after: float) -> list[str]:
+    """Tin PH đã nhắn cho OA trong `days` ngày (trước lúc mở hội thoại hiện tại). Lỗi → ZaloError."""
+    since = time.time() - days * 86400
+    out = []
+    for offset in range(0, 50, 10):                 # tối đa 50 tin gần nhất (API trả 10 tin/lần)
+        q = urllib.parse.urlencode({"data": json.dumps({"user_id": uid, "offset": offset, "count": 10})})
+        req = urllib.request.Request(f"https://openapi.zalo.me/v2.0/oa/conversation?{q}",
+                                     headers=_api_headers(con, access_token(con, oa)))
+        with urllib.request.urlopen(req, timeout=15) as r:
+            res = json.loads(r.read().decode())
+        if res.get("error"):
+            raise ZaloError(f"Zalo lỗi {res.get('error')}: {res.get('message')}")
+        msgs = res.get("data") or []
+        old = False
+        for m in msgs:
+            t = int(m.get("time") or 0) / 1000
+            if t < since:
+                old = True
+                continue
+            from_user = str(m.get("from_id") or "") == uid if m.get("from_id") else m.get("src") == 1
+            if from_user and t < skip_after and isinstance(m.get("message"), str):
+                out.append(m["message"])
+        if old or len(msgs) < 10:
+            break
+    return out
 
 
 def _maybe_send(key: str, conv_id: str):
@@ -454,14 +505,36 @@ def _maybe_send(key: str, conv_id: str):
             return
         joined = "\n".join(conv["texts"])
         m = match_quick(joined, conv["oa"])
+        in_hours = _in_hours(c, time.time())
+        info = has_info(c, joined)
+        conv["status"] = "checking"
+    # tin hiện tại chưa có SĐT / mã HV → xem lịch sử N ngày (gọi API ngoài khoá)
+    if not m and in_hours and not info and c.get("history_days"):
+        con = db.connect()
+        try:
+            hist = history_texts(con, conv["oa"], conv["uid"], int(c["history_days"]), conv["start"] - 1)
+            if has_info(c, "\n".join(hist)):
+                info = "hist"
+        except Exception as e:  # noqa: BLE001 — không đọc được lịch sử thì vẫn gửi như bình thường
+            _log_event("Không đọc được lịch sử", conv["uid"], str(e))
+        finally:
+            con.close()
+    with _lock:
+        if conv["status"] != "checking" or conv["agent_at"] is not None:
+            if conv["status"] == "checking":
+                conv["status"] = "agent_first"
+            return
         if m:                                    # khớp từ khoá → gửi chat nhanh thay câu chào chung
             kind, text = "kw", m[0]["text"]
             conv["kw"].append(m[0]["title"])
             label = f"chat nhanh “{m[0]['title']}” (từ khoá: {m[1]})"
-        elif not _in_hours(c, time.time()):
+        elif not in_hours:
             kind, text, label = "off", c["tpl_off"].replace("{hours}", c.get("hours") or ""), "ngoài giờ"
-        elif PHONE_RE.search(joined) or EMAIL_RE.search(joined):
-            kind, text, label = "ack", c["tpl_ack"], "xác nhận"
+        elif info:
+            kind, text = "ack", c["tpl_ack"]
+            label = "xác nhận (" + {"hist": f"thấy thông tin HV trong tin {c['history_days']} ngày gần nhất",
+                                    "sdt": "có SĐT", "email": "có email", "ma_hv": "có mã HV"}[info] + ")"
+            conv["info"] = info
         else:
             kind, text, label = "ask", c["tpl_ask"], "xin thông tin"
         conv["status"] = "sending"
@@ -535,7 +608,8 @@ def _record(conv: dict) -> dict:
             "group": conv["group"], "status": conv["status"], "bot_kind": conv["bot_kind"],
             "bot_s": round(conv["bot_at"] - s) if conv["bot_at"] else None,
             "agent_s": round(conv["agent_at"] - s) if conv["agent_at"] else None,
-            "msg": (conv["texts"][0] if conv["texts"] else "")[:80], "kw": list(conv.get("kw") or [])}
+            "msg": (conv["texts"][0] if conv["texts"] else "")[:80], "kw": list(conv.get("kw") or []),
+            "info": conv.get("info")}
 
 
 def _close(conv: dict):

@@ -1823,7 +1823,7 @@ function aDocsAsCTV(v, page = 'docs') {
 const secText = x => x == null ? '—' : x < 60 ? `${x} giây` : `${Math.floor(x / 60)} phút${x % 60 ? ' ' + (x % 60) + ' giây' : ''}`;
 const ZALO_STATUS = {
   bot_sent: ['green', 'Bot đã gửi'], agent_first: ['blue', 'TVV trả lời trước bot'], control: ['', 'Nhóm đối chứng'],
-  pending: ['amber', 'Đang chờ'], sending: ['amber', 'Đang gửi'], error: ['red', 'Lỗi gửi'],
+  pending: ['amber', 'Đang chờ'], checking: ['amber', 'Đang xem lịch sử'], sending: ['amber', 'Đang gửi'], error: ['red', 'Lỗi gửi'],
 };
 const ZALO_KIND = { ask: 'xin thông tin', ack: 'xác nhận', off: 'ngoài giờ' };
 
@@ -1872,6 +1872,10 @@ async function aZalo(v) {
           </div>
           <div class="field"><label>Chờ trước khi gửi (giây)</label><input class="input" type="number" name="delay_s" min="0" max="240" value="${c.delay_s}"><div class="small muted">Gom các tin PH gửi liền nhau; nếu TVV trả lời trong lúc chờ thì bot không gửi.</div></div>
           <div class="field"><label>Tính là hội thoại mới khi PH im lặng quá (phút)</label><input class="input" type="number" name="gap_min" min="10" value="${c.gap_min}"></div>
+          <div class="grid-2" style="gap:12px">
+            <div class="field"><label>Xem lại tin PH trong (ngày)</label><input class="input" type="number" name="history_days" min="0" max="7" value="${c.history_days ?? 3}"><div class="small muted">Tin đầu chưa có SĐT / email / mã HV → bot xem tin PH đã nhắn trong chừng này ngày; đã gửi rồi thì dùng mẫu xác nhận, không hỏi lại. 0 = tắt.</div></div>
+            <div class="field"><label>Mã học viên bắt đầu bằng</label><input class="input" name="code_prefixes" value="${esc0(c.code_prefixes || '')}" placeholder="VD: HV, SPW"><div class="small muted">Để nhận mã đứng một mình (vd. “HV12345”). Câu kiểu “mã HV 12345”, “mã học viên: ABC123” luôn được nhận.</div></div>
+          </div>
           <div class="field"><label>Giờ làm việc</label><input class="input" name="hours" value="${esc(c.hours)}" placeholder="08:30-22:00"><div class="small muted">Ngoài giờ dùng mẫu “Ngoài giờ”. Để trống = cả ngày.</div></div>
           <div class="field"><label>Mẫu 1: PH chưa gửi SĐT / email (xin thông tin)</label><textarea class="input" name="tpl_ask" rows="6">${esc0(c.tpl_ask)}</textarea></div>
           <div class="field"><label>Mẫu 2: PH đã có SĐT / email (chỉ xác nhận)</label><textarea class="input" name="tpl_ack" rows="3">${esc0(c.tpl_ack)}</textarea></div>
@@ -1910,7 +1914,7 @@ async function aZalo(v) {
       { label: 'Lúc PH nhắn', render: r => { const t = new Date(r.start * 1000); return `${fmtDate(ymd(t))} ${hm(t)}`; } },
       { label: 'OA / PH', render: r => `${esc(oaName(r.oa))}<br><span class="small muted">${esc(r.user)}</span>` },
       { label: 'Tin đầu của PH', render: r => `<span class="small">${esc(r.msg || '(ảnh / sticker)')}</span>` },
-      { label: 'Bot gửi sau', render: r => r.bot_s != null ? `${secText(r.bot_s)}<br><span class="small muted">${r.bot_kind === 'kw' ? '' : ZALO_KIND[r.bot_kind] || ''}</span>${(r.kw || []).map(t => ` <span class="badge accent">${esc(t)}</span>`).join('')}` : '—' },
+      { label: 'Bot gửi sau', render: r => r.bot_s != null ? `${secText(r.bot_s)}<br><span class="small muted">${r.bot_kind === 'kw' ? '' : ZALO_KIND[r.bot_kind] || ''}${r.info === 'hist' ? ' · thấy TT trong lịch sử' : ''}</span>${(r.kw || []).map(t => ` <span class="badge accent">${esc(t)}</span>`).join('')}` : '—' },
       { label: 'TVV trả lời sau', render: r => r.agent_s != null ? (r.agent_s > 300 ? `<span class="badge red">${secText(r.agent_s)}</span>` : secText(r.agent_s)) : '—' },
       { label: 'Trạng thái', render: r => { const [b, l] = ZALO_STATUS[r.status] || ['', r.status]; return `<span class="badge ${b}">${l}</span>`; } },
     ], { pageSize: 20, empty: 'Chưa có hội thoại' });
@@ -2068,7 +2072,7 @@ async function aZalo(v) {
     $('#zcfg').onsubmit = e => {
       e.preventDefault(); const f = e.target;
       const body = { mode: f.mode.value, delay_s: +f.delay_s.value, gap_min: +f.gap_min.value, hours: f.hours.value,
-        test_only: f.test_only.checked,
+        test_only: f.test_only.checked, history_days: +f.history_days.value, code_prefixes: f.code_prefixes.value,
         tpl_ask: f.tpl_ask.value, tpl_ack: f.tpl_ack.value, tpl_off: f.tpl_off.value,
         oa_on: $$('[data-oa]').filter(x => x.checked).map(x => x.dataset.oa) };
       run(e.submitter, async () => { await api('/admin/zalo', { method: 'POST', body }); toast('Đã lưu cài đặt bot'); load(); });
