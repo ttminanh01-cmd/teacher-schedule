@@ -1879,9 +1879,9 @@ async function aZalo(v) {
           <div class="field"><label>Giờ làm việc</label><input class="input" name="hours" value="${esc(c.hours)}" placeholder="08:30-22:00"><div class="small muted">Ngoài giờ dùng mẫu “Ngoài giờ”. Để trống = cả ngày.</div></div>
           <div class="field"><label>Mẫu 1: PH chưa gửi SĐT / email (xin thông tin)</label><textarea class="input" name="tpl_ask" rows="6">${esc0(c.tpl_ask)}</textarea></div>
           <div class="field" style="padding:12px;border:1px solid var(--border);border-radius:10px">
-            <label style="display:flex;gap:8px;align-items:center;font-weight:600"><input type="checkbox" name="kw_ask" ${c.kw_ask !== false ? 'checked' : ''}> Chat nhanh: PH chưa gửi SĐT / mã HV thì ghép thêm câu xin thông tin</label>
+            <label style="display:flex;gap:8px;align-items:center;font-weight:600"><input type="checkbox" name="kw_ask" ${c.kw_ask !== false ? 'checked' : ''}> Chat nhanh: PH chưa gửi SĐT / mã HV thì xin thông tin trước</label>
             <textarea class="input" name="tpl_kw_ask" rows="2" style="margin-top:8px">${esc0(c.tpl_kw_ask || '')}</textarea>
-            <div class="small muted" style="margin-top:4px">Gửi chung 1 tin, sau nội dung chat nhanh. Chat nhanh nào đã tự xin SĐT / mã HV thì không ghép.</div>
+            <div class="small muted" style="margin-top:4px">Gửi chung 1 tin: câu này đứng đầu, nội dung chat nhanh ở dòng dưới. Chat nhanh nào đã tự xin SĐT / mã HV thì không ghép.</div>
           </div>
           <div class="field"><label>Mẫu 2: PH đã có SĐT / email (chỉ xác nhận)</label><textarea class="input" name="tpl_ack" rows="3">${esc0(c.tpl_ack)}</textarea></div>
           <div class="field"><label>Mẫu 3: Ngoài giờ ({hours} = giờ làm việc)</label><textarea class="input" name="tpl_off" rows="4">${esc0(c.tpl_off)}</textarea></div>

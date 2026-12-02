@@ -482,9 +482,9 @@ def asks_info(text: str) -> bool:
 
 
 def _kw_text(c: dict, q: dict, info: str) -> tuple[str, bool]:
-    """Nội dung chat nhanh; PH chưa có SĐT/mã HV và mẫu chưa tự xin → ghép câu xin thông tin."""
+    """Nội dung chat nhanh; PH chưa có SĐT/mã HV và mẫu chưa tự xin → câu xin thông tin ĐỨNG TRƯỚC, rồi câu hỗ trợ."""
     if c.get("kw_ask", True) and not info and not asks_info(q["text"]):
-        return q["text"].rstrip() + "\n" + (c.get("tpl_kw_ask") or DEFAULT_CFG["tpl_kw_ask"]), True
+        return (c.get("tpl_kw_ask") or DEFAULT_CFG["tpl_kw_ask"]).rstrip() + "\n" + q["text"].strip(), True
     return q["text"], False
 
 
