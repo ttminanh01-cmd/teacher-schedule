@@ -2222,7 +2222,8 @@ def start_zalo_oa():
 @app.on_event("shutdown")
 def stop_zalo_oa():
     try:
-        zalo_oa.flush(close_all=True)
+        zalo_oa.save_live()          # hội thoại đang mở: nạp lại khi bật server
+        zalo_oa.flush(force=True)
     except Exception:  # noqa: BLE001
         pass
 

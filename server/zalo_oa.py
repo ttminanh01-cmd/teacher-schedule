@@ -79,6 +79,7 @@ _dirty = False
 _seen: OrderedDict = OrderedDict()      # msg_id đã xử lý (Zalo có thể gửi lại webhook)
 _own: dict[str, list] = {}              # user_id → [(text, ts)] tin bot vừa gửi, để không tính là tư vấn viên
 _events: list[dict] = []                # 50 sự kiện gần nhất (gỡ lỗi)
+_known: dict[str, float] = {}           # oa:uid → lúc PH gửi SĐT / mã HV gần nhất (nhớ history_days ngày)
 _inbox: list[dict] = []                 # 300 tin PH gần nhất (chỉ trong bộ nhớ) — để tìm user id của chính mình
 
 
@@ -477,6 +478,8 @@ def _on_user(oa: str, uid: str, ts: float, ev: str, text: str):
         conv["last"] = ts
         if text:
             conv["texts"].append(text[:500])
+            if has_info(c, text):
+                _known[key] = ts
         # tin tiếp theo khi TVV chưa vào: kiểm từ khoá (gom các tin trong delay_s, chỉ lần hẹn giờ cuối mới chạy)
         follow = (not new and text and conv["group"] == "bot" and conv["agent_at"] is None
                   and conv["status"] in ("bot_sent", "error") and conv["auto"] < MAX_AUTO)
@@ -582,6 +585,9 @@ def _maybe_send(key: str, conv_id: str):
         m = match_quick(joined, conv["oa"])
         in_hours = _in_hours(c, time.time())
         info = has_info(c, joined)
+        hd = int(c.get("history_days") or 0)
+        if not info and hd and conv["start"] - _known.get(key, 0) < hd * 86400:
+            info = "hist"                        # PH đã gửi SĐT / mã HV trong N ngày (bot tự nhớ)
         conv["status"] = "checking"
     # xem lịch sử (gọi API ngoài khoá): (a) vừa có tin qua lại trong gap_min → đang chat dở (vd. server vừa
     # khởi động lại nên quên hội thoại) → không gửi; (b) tin hiện tại chưa có SĐT / mã HV → tìm trong N ngày
@@ -749,7 +755,49 @@ def _flusher():
             print(f"[zalo_oa] Lỗi ghi số liệu: {e}")
 
 
+def save_live():
+    """Khi server tắt (deploy / Render cho ngủ): lưu hội thoại đang mở + trí nhớ SĐT để bật lại không quên."""
+    c = cfg()
+    now = time.time()
+    with _lock:
+        keep = max(int(c.get("history_days") or 0), 1) * 86400
+        data = {"at": now,
+                "convs": {k: {**v, "status": v["status"] if v["status"] not in ("pending", "checking", "sending") else "error"}
+                          for k, v in _convs.items() if now - v["last"] < c["gap_min"] * 60},
+                "known": {k: t for k, t in _known.items() if now - t < keep}}
+    con = db.connect()
+    try:
+        db.set_setting(con, "zalo_oa_live", db.dumps(data))
+        con.commit()
+    finally:
+        con.close()
+
+
+def _load_live():
+    con = db.connect()
+    try:
+        raw = db.get_setting(con, "zalo_oa_live", "")
+    finally:
+        con.close()
+    if not raw:
+        return
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return
+    with _lock:
+        for k, v in (data.get("convs") or {}).items():
+            _convs.setdefault(k, v)
+        for k, t in (data.get("known") or {}).items():
+            _known[k] = max(_known.get(k, 0), float(t))
+    print(f"[zalo_oa] Nạp lại {len(data.get('convs') or {})} hội thoại đang mở, {len(data.get('known') or {})} PH đã có SĐT")
+
+
 def start():
+    try:
+        _load_live()
+    except Exception as e:  # noqa: BLE001
+        print(f"[zalo_oa] Lỗi nạp hội thoại: {e}")
     threading.Thread(target=_flusher, daemon=True).start()
 
 
