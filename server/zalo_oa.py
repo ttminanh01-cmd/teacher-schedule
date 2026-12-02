@@ -200,17 +200,67 @@ def save_quick(con, items: list) -> list:
     return out
 
 
+# chữ viết tắt hay gặp (đã bỏ dấu) → dạng chuẩn; áp dụng cho cả tin PH lẫn từ khoá
+SLANG = {
+    "k": "khong", "ko": "khong", "kh": "khong", "khg": "khong", "kg": "khong", "hong": "khong", "hok": "khong",
+    "hk": "khong", "khum": "khong", "hem": "khong", "kp": "khong phai",
+    "dc": "duoc", "dk": "duoc", "dx": "duoc", "duoc": "duoc",
+    "gv": "giao vien", "hs": "hoc sinh", "hv": "hoc vien", "ph": "phu huynh", "tt": "trung tam",
+    "j": "gi", "ji": "gi", "z": "vay", "ntn": "nhu the nao", "bn": "bao nhieu", "bnh": "bao nhieu",
+    "vs": "voi", "r": "roi", "ns": "noi", "nt": "nhan tin", "ib": "nhan tin", "sdt": "so dien thoai",
+    "cj": "chi", "a": "anh", "e": "em", "ad": "admin", "oke": "ok", "okie": "ok", "oki": "ok",
+}
+MAX_GAP = 3        # số chữ "lạ" tối đa xen giữa các chữ của từ khoá
+
+
+def words(text: str) -> list[tuple[str, str]]:
+    """[(dạng bỏ dấu, dạng gốc chữ thường)]; chữ viết tắt được mở rộng (dạng gốc = dạng chuẩn không dấu)."""
+    out = []
+    raw = unicodedata.normalize("NFC", text or "").lower()
+    for w in re.sub(r"[^\w]+", " ", raw).split():
+        f = fold(w)
+        if f in SLANG:
+            out += [(x, x) for x in SLANG[f].split()]
+        else:
+            out.append((f, w))
+    return out
+
+
+def _same(k: tuple[str, str], m: tuple[str, str]) -> bool:
+    """Cùng chữ khi bỏ dấu; nếu cả hai đều gõ có dấu thì dấu phải giống ("có" ≠ "cô", "thấy" ≠ "thầy")."""
+    if k[0] != m[0]:
+        return False
+    return k[1] == k[0] or m[1] == m[0] or k[1] == m[1]
+
+
+def _near(msg: list[tuple[str, str]], kw: list[tuple[str, str]]) -> bool:
+    """Mọi chữ của từ khoá đều có trong tin, nằm trong 1 đoạn dài tối đa len(kw)+MAX_GAP chữ (không cần đúng thứ tự)."""
+    need = list(dict.fromkeys(kw))
+    if not need:
+        return False
+    limit = len(kw) + MAX_GAP
+    for i in range(len(msg)):
+        if not any(_same(k, msg[i]) for k in need):
+            continue
+        left = list(need)
+        for j in range(i, min(len(msg), i + limit)):
+            left = [k for k in left if not _same(k, msg[j])]
+            if not left:
+                return True
+    return False
+
+
 def match_quick(text: str, oa: str = "", used=()) -> tuple[dict, str] | None:
-    """Chat nhanh đầu tiên (theo thứ tự trong danh sách) có từ khoá xuất hiện trong text."""
-    t = f" {fold(text)} "
-    if not t.strip():
+    """Chat nhanh đầu tiên (theo thứ tự trong danh sách) có từ khoá khớp với text.
+    Khớp linh hoạt: không dấu, hiểu viết tắt (k/ko/hong → không, dc → được…), chữ không cần liền nhau / đúng thứ tự."""
+    msg = words(text)
+    if not msg:
         return None
     for q in quick_list():
         if not q.get("on", True) or q["id"] in used or (q.get("oa") and oa and oa not in q["oa"]):
             continue
         for k in q.get("keywords") or []:
-            fk = fold(k)
-            if fk and f" {fk} " in t:
+            if _near(msg, words(k)):
                 return q, k
     return None
 

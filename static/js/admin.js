@@ -1852,7 +1852,7 @@ async function aZalo(v) {
         <span class="small muted" id="zlive">Tự cập nhật 10 giây/lần</span></div>
       <div class="grid-2" id="zsum"></div>
       <div class="card"><div class="card-head"><h2>Chat nhanh &amp; từ khoá</h2><button class="btn btn-primary btn-sm" id="qadd">${icon('plus')} Thêm chat nhanh</button></div>
-        <div class="card-pad small muted" style="padding-top:0">Tin PH chứa từ khoá (không phân biệt dấu, hoa thường) → bot gửi nội dung chat nhanh đó. Tin đầu khớp từ khoá thì gửi chat nhanh thay câu chào chung. Tin sau chỉ gửi khi TVV chưa vào trả lời; mỗi mẫu 1 lần/hội thoại, tối đa 3 tin tự động. Nhiều mẫu cùng khớp thì lấy mẫu đứng trên.</div>
+        <div class="card-pad small muted" style="padding-top:0">Tin PH khớp từ khoá → bot gửi nội dung chat nhanh đó. Khớp linh hoạt: không phân biệt dấu / hoa thường, hiểu viết tắt (k, ko, hong → không; dc → được; gv → giáo viên…), các chữ không cần liền nhau hay đúng thứ tự (cách nhau tối đa 3 chữ). Tin đầu khớp từ khoá thì gửi chat nhanh thay câu chào chung. Tin sau chỉ gửi khi TVV chưa vào trả lời; mỗi mẫu 1 lần/hội thoại, tối đa 3 tin tự động. Nhiều mẫu cùng khớp thì lấy mẫu đứng trên.</div>
         <div id="qlist"></div>
         <div class="card-pad" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-top:1px solid var(--border)">
           <input class="input" id="qtest" placeholder="Thử: gõ một tin PH hay nhắn, vd. “cho mình hỏi học phí khoá IELTS”" style="flex:1;min-width:220px">
@@ -2027,7 +2027,7 @@ async function aZalo(v) {
       modal({
         title: idx == null ? 'Thêm chat nhanh' : 'Sửa chat nhanh', wide: true,
         body: `<div class="field"><label>Tên (để nhận biết)</label><input class="input" id="q-title" value="${esc0(q.title)}" placeholder="VD: Học phí IELTS"></div>
-          <div class="field"><label>Từ khoá (cách nhau dấu phẩy)</label><input class="input" id="q-kw" value="${esc0(q.keywords.join(', '))}" placeholder="học phí, bao nhiêu tiền, giá khoá học"><div class="small muted">Gõ có dấu hay không dấu đều được: “hoc phi” khớp “Học phí?”. Khớp theo cụm từ nguyên vẹn.</div></div>
+          <div class="field"><label>Từ khoá (cách nhau dấu phẩy)</label><input class="input" id="q-kw" value="${esc0(q.keywords.join(', '))}" placeholder="học phí, bao nhiêu tiền, giá khoá học"><div class="small muted">Gõ có dấu hay không dấu đều được. Viết 1 dạng là đủ: “k thấy cô” khớp cả “ko thấy cô”, “không thấy cô đâu”, “cô vẫn hong thấy vào”.</div></div>
           <div class="field"><label>Nội dung bot gửi</label><textarea class="input" id="q-text" rows="8">${esc0(q.text)}</textarea></div>
           <div class="field"><label>Áp dụng cho OA</label>${d.oas.length ? d.oas.map(o => `<label style="display:inline-flex;gap:6px;align-items:center;margin-right:14px"><input type="checkbox" class="q-oa" value="${esc0(o.id)}" ${q.oa.includes(o.id) ? 'checked' : ''}> ${esc(o.name)}</label>`).join('') + '<div class="small muted">Không tick OA nào = áp dụng cho mọi OA.</div>' : '<div class="small muted">Chưa kết nối OA: áp dụng cho mọi OA.</div>'}</div>
           <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="q-on" ${q.on ? 'checked' : ''}> Bật (bot tự gửi khi khớp từ khoá)</label>`,
