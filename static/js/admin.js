@@ -1828,7 +1828,10 @@ const ZALO_STATUS = {
 const ZALO_KIND = { ask: 'xin thông tin', ack: 'xác nhận', off: 'ngoài giờ' };
 
 async function aZalo(v) {
-  let days = 7;
+  let days = 7, live = null;
+  /* tự cập nhật số liệu / tin mới / sự kiện mỗi 10 giây (không đụng form đang sửa); tab ẩn thì nghỉ */
+  const timer = setInterval(() => { if (!document.hidden && live) live().catch(() => {}); }, 10000);
+  App.cleanup.push(() => clearInterval(timer));
   v.innerHTML = pageHead('Bot Zalo OA', 'Tự gửi tin đầu tiên khi phụ huynh mở hội thoại mới, để giữ SLA tin đầu dưới 5 phút. Đo thời gian phản hồi trước/sau khi bật.') + `<div id="zb">${loading(6)}</div>`;
   const load = async () => {
     const d = await api('/admin/zalo', { query: { days } });
@@ -1845,8 +1848,9 @@ async function aZalo(v) {
     const modes = [['off', 'Tắt'], ['measure', 'Chỉ đo (bot không gửi): lấy số liệu nền'], ['ab', 'A/B: bot gửi cho 1/2 số phụ huynh để so sánh'], ['all', 'Bật (gửi tin)']];
     $('#zb').innerHTML = `
       <div class="filters"><select class="input" id="zdays">${[1, 7, 14, 30, 90].map(n => `<option value="${n}" ${n === days ? 'selected' : ''}>${n} ngày gần nhất</option>`).join('')}</select>
-        <button class="btn" id="zreload">${icon('refresh')} Làm mới</button></div>
-      <div class="grid-2">${sumCard('Có bot', d.summary.bot, 'Hội thoại bot được phép gửi tin đầu')}${sumCard('Không bot (đối chứng)', d.summary.control, 'Chế độ A/B hoặc Chỉ đo: bot không gửi, chỉ ghi thời gian TVV trả lời')}</div>
+        <button class="btn" id="zreload">${icon('refresh')} Làm mới</button>
+        <span class="small muted" id="zlive">Tự cập nhật 10 giây/lần</span></div>
+      <div class="grid-2" id="zsum"></div>
       <div class="card"><div class="card-head"><h2>Chat nhanh &amp; từ khoá</h2><button class="btn btn-primary btn-sm" id="qadd">${icon('plus')} Thêm chat nhanh</button></div>
         <div class="card-pad small muted" style="padding-top:0">Tin PH chứa từ khoá (không phân biệt dấu, hoa thường) → bot gửi nội dung chat nhanh đó. Tin đầu khớp từ khoá thì gửi chat nhanh thay câu chào chung. Tin sau chỉ gửi khi TVV chưa vào trả lời; mỗi mẫu 1 lần/hội thoại, tối đa 3 tin tự động. Nhiều mẫu cùng khớp thì lấy mẫu đứng trên.</div>
         <div id="qlist"></div>
@@ -1899,6 +1903,9 @@ async function aZalo(v) {
       <div class="card"><div class="card-head"><h2>Sự kiện (từ lúc server khởi động)</h2></div><div id="zev"></div></div>`;
     const oaName = id => (d.oas.find(o => o.id === id) || {}).name || id || '';
     const hm = t => `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+    const paintSum = () => { $('#zsum').innerHTML = sumCard('Có bot', d.summary.bot, 'Hội thoại bot được phép gửi tin đầu') + sumCard('Không bot (đối chứng)', d.summary.control, 'Chế độ A/B hoặc Chỉ đo: bot không gửi, chỉ ghi thời gian TVV trả lời'); };
+    const paintLive = () => {
+    paintSum();
     dataTable($('#zrec'), d.recent, [
       { label: 'Lúc PH nhắn', render: r => { const t = new Date(r.start * 1000); return `${fmtDate(ymd(t))} ${hm(t)}`; } },
       { label: 'OA / PH', render: r => `${esc(oaName(r.oa))}<br><span class="small muted">${esc(r.user)}</span>` },
@@ -1908,6 +1915,8 @@ async function aZalo(v) {
       { label: 'Trạng thái', render: r => { const [b, l] = ZALO_STATUS[r.status] || ['', r.status]; return `<span class="badge ${b}">${l}</span>`; } },
     ], { pageSize: 20, empty: 'Chưa có hội thoại' });
     $('#zev').innerHTML = d.events.length ? `<div style="padding:8px 20px">${d.events.map(e => `<div class="small" style="padding:4px 0">${hm(new Date(e.at * 1000))} · <b>${esc(e.kind)}</b> ${esc(e.user)} <span class="muted">${esc(e.note)}</span></div>`).join('')}</div>` : emptyState('Chưa có sự kiện');
+    };
+    paintLive();
 
     /* ---- user thử + tin mới nhận ---- */
     let testUsers = (c.test_users || []).slice();
@@ -1964,6 +1973,16 @@ async function aZalo(v) {
     $('#ztu').onchange = e => {
       const x = e.target.closest('[data-tunote]'); if (!x) return;
       testUsers[+x.dataset.tunote].note = x.value.trim(); saveTU(null, 'Đã lưu ghi chú');
+    };
+
+    /* ---- tự cập nhật: chỉ vẽ lại khi dữ liệu đổi (giữ trang đang xem của bảng nếu không có gì mới) ---- */
+    live = async () => {
+      const n = await api('/admin/zalo', { query: { days } });
+      if (!$('#zsum')) return;
+      const sig = x => JSON.stringify([x.summary, x.recent, x.events]);
+      if (sig(n) !== sig(d)) { Object.assign(d, { summary: n.summary, recent: n.recent, events: n.events }); paintLive(); }
+      if (JSON.stringify(n.inbox) !== JSON.stringify(d.inbox)) { d.inbox = n.inbox; paintInbox(); }
+      $('#zlive').textContent = `Tự cập nhật 10 giây/lần · lần cuối ${new Date().toLocaleTimeString('vi-VN')}`;
     };
 
     /* ---- chat nhanh ---- */
