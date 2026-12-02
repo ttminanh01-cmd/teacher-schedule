@@ -1823,7 +1823,7 @@ function aDocsAsCTV(v, page = 'docs') {
 const secText = x => x == null ? '—' : x < 60 ? `${x} giây` : `${Math.floor(x / 60)} phút${x % 60 ? ' ' + (x % 60) + ' giây' : ''}`;
 const ZALO_STATUS = {
   bot_sent: ['green', 'Bot đã gửi'], agent_first: ['blue', 'TVV trả lời trước bot'], control: ['', 'Nhóm đối chứng'],
-  pending: ['amber', 'Đang chờ'], checking: ['amber', 'Đang xem lịch sử'], sending: ['amber', 'Đang gửi'], error: ['red', 'Lỗi gửi'],
+  pending: ['amber', 'Đang chờ'], checking: ['amber', 'Đang xem lịch sử'], continued: ['', 'Đang chat dở, bot bỏ qua'], sending: ['amber', 'Đang gửi'], error: ['red', 'Lỗi gửi'],
 };
 const ZALO_KIND = { ask: 'xin thông tin', ack: 'xác nhận', off: 'ngoài giờ' };
 

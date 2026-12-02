@@ -63,7 +63,8 @@ DEFAULT_CFG = {
                 "SĐT đăng ký và vấn đề cần hỗ trợ giúp trung tâm ạ."),
 }
 
-PHONE_RE = re.compile(r"(?<!\d)(?:\+?84|0)[\s.\-]?(?:[35789]\d)(?:[\s.\-]?\d){7}(?!\d)")
+PHONE_RE = re.compile(r"(?<!\d)(?:\+?84|0)(?:[\s.\-]?\d){8,10}(?!\d)")
+BARE_NUM_RE = re.compile(r"[\s.\-]*\d(?:[\s.\-]*\d){4,14}[\s.\-]*")   # cả dòng chỉ là 1 dãy số
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 MAX_STATS = 5000
 
@@ -514,6 +515,8 @@ def has_info(c: dict, text: str) -> str:
     """'' nếu chưa có; còn lại: loại thông tin thấy được (sdt / email / ma_hv)."""
     if PHONE_RE.search(text):
         return "sdt"
+    if any(BARE_NUM_RE.fullmatch(line) for line in text.splitlines() if line.strip()):
+        return "so"
     if EMAIL_RE.search(text):
         return "email"
     f = fold(text)
@@ -538,10 +541,10 @@ def _kw_text(c: dict, q: dict, info: str) -> tuple[str, bool]:
     return q["text"], False
 
 
-def history_texts(con, oa: str, uid: str, days: int, skip_after: float) -> list[str]:
-    """Tin PH đã nhắn cho OA trong `days` ngày (trước lúc mở hội thoại hiện tại). Lỗi → ZaloError."""
+def history_texts(con, oa: str, uid: str, days: int, skip_after: float) -> tuple[list[str], float]:
+    """(tin PH đã nhắn trong `days` ngày trước lúc mở hội thoại hiện tại, thời điểm tin gần nhất của 2 bên). Lỗi → ZaloError."""
     since = time.time() - days * 86400
-    out = []
+    out, last = [], 0.0
     for offset in range(0, 50, 10):                 # tối đa 50 tin gần nhất (API trả 10 tin/lần)
         q = urllib.parse.urlencode({"data": json.dumps({"user_id": uid, "offset": offset, "count": 10})})
         req = urllib.request.Request(f"https://openapi.zalo.me/v2.0/oa/conversation?{q}",
@@ -557,12 +560,14 @@ def history_texts(con, oa: str, uid: str, days: int, skip_after: float) -> list[
             if t < since:
                 old = True
                 continue
+            if t < skip_after:
+                last = max(last, t)
             from_user = str(m.get("from_id") or "") == uid if m.get("from_id") else m.get("src") == 1
             if from_user and t < skip_after and isinstance(m.get("message"), str):
                 out.append(m["message"])
         if old or len(msgs) < 10:
             break
-    return out
+    return out, last
 
 
 def _maybe_send(key: str, conv_id: str):
@@ -576,17 +581,25 @@ def _maybe_send(key: str, conv_id: str):
         in_hours = _in_hours(c, time.time())
         info = has_info(c, joined)
         conv["status"] = "checking"
-    # tin hiện tại chưa có SĐT / mã HV → xem lịch sử N ngày (gọi API ngoài khoá)
-    if (m or in_hours) and not info and c.get("history_days"):
-        con = db.connect()
-        try:
-            hist = history_texts(con, conv["oa"], conv["uid"], int(c["history_days"]), conv["start"] - 1)
-            if has_info(c, "\n".join(hist)):
-                info = "hist"
-        except Exception as e:  # noqa: BLE001 — không đọc được lịch sử thì vẫn gửi như bình thường
-            _log_event("Không đọc được lịch sử", conv["uid"], str(e))
-        finally:
-            con.close()
+    # xem lịch sử (gọi API ngoài khoá): (a) vừa có tin qua lại trong gap_min → đang chat dở (vd. server vừa
+    # khởi động lại nên quên hội thoại) → không gửi; (b) tin hiện tại chưa có SĐT / mã HV → tìm trong N ngày
+    con = db.connect()
+    try:
+        days = max(int(c.get("history_days") or 0), 1)
+        hist, last = history_texts(con, conv["oa"], conv["uid"], days, conv["start"] - 1)
+        if last and conv["start"] - last < c["gap_min"] * 60:
+            with _lock:
+                if conv["status"] == "checking":
+                    conv["status"] = "continued"
+            _log_event("Đang chat dở → bot không gửi", conv["uid"],
+                       f"tin trước lúc {datetime.fromtimestamp(last, VN_TZ).strftime('%H:%M')}")
+            return
+        if not info and c.get("history_days") and has_info(c, "\n".join(hist)):
+            info = "hist"
+    except Exception as e:  # noqa: BLE001 — không đọc được lịch sử thì vẫn gửi như bình thường
+        _log_event("Không đọc được lịch sử", conv["uid"], str(e))
+    finally:
+        con.close()
     with _lock:
         if conv["status"] != "checking" or conv["agent_at"] is not None:
             if conv["status"] == "checking":
@@ -604,7 +617,7 @@ def _maybe_send(key: str, conv_id: str):
         elif info:
             kind, text = "ack", c["tpl_ack"]
             label = "xác nhận (" + {"hist": f"thấy thông tin HV trong tin {c['history_days']} ngày gần nhất",
-                                    "sdt": "có SĐT", "email": "có email", "ma_hv": "có mã HV"}[info] + ")"
+                                    "sdt": "có SĐT", "email": "có email", "ma_hv": "có mã HV", "so": "có dãy số SĐT / mã HV"}[info] + ")"
         else:
             kind, text, label = "ask", c["tpl_ask"], "xin thông tin"
         if kind == "ask" or kind == "off" or (kind == "kw" and asked) or (kind == "kw" and asks_info(text)):
@@ -768,7 +781,8 @@ def status(con, days: int = 7) -> dict:
         open_ = [_record(v) for v in _convs.values()]
         events = list(reversed(_events))
         inbox = list(reversed(_inbox))
-    allr = [r for r in recs + open_ if r["status"] != "pending" or time.time() - r["start"] > 600]
+    allr = [r for r in recs + open_ if r["status"] != "continued"
+            and (r["status"] != "pending" or time.time() - r["start"] > 600)]
     toks = _tokens(con)
     for k, v in toks.items():          # OA chưa lấy được tên (vd. trước khi có appsecret_proof) → thử lấy lại
         if (v.get("name") or k) == k and not v.get("name_tried"):
