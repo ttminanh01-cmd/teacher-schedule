@@ -1827,8 +1827,9 @@ const ZALO_STATUS = {
 };
 const ZALO_KIND = { ask: 'xin thông tin', ack: 'xác nhận', off: 'ngoài giờ' };
 
+const ZALO_TABS = [['inbox', 'Hộp thư'], ['stats', 'Thống kê'], ['quick', 'Chat nhanh'], ['settings', 'Cài đặt']];
 async function aZalo(v) {
-  let days = 7, live = null;
+  let days = 7, live = null, tab = store.get('zalo_tab') || 'inbox';
   /* tự cập nhật số liệu / tin mới / sự kiện mỗi 10 giây (không đụng form đang sửa); tab ẩn thì nghỉ */
   const timer = setInterval(() => { if (!document.hidden && live) live().catch(() => {}); }, 10000);
   App.cleanup.push(() => clearInterval(timer));
@@ -1847,10 +1848,32 @@ async function aZalo(v) {
       </div></div>`;
     const modes = [['off', 'Tắt'], ['measure', 'Chỉ đo (bot không gửi): lấy số liệu nền'], ['ab', 'A/B: bot gửi cho 1/2 số phụ huynh để so sánh'], ['all', 'Bật (gửi tin)']];
     $('#zb').innerHTML = `
+      <div class="filters"><div class="seg" id="ztab">${ZALO_TABS.map(([k, l]) => `<button type="button" data-t="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
+        <span class="small muted" id="zlive" style="margin-left:auto">Tự cập nhật 10 giây/lần</span></div>
+      <section data-zt="inbox">
+        <div class="zinbox card" id="zinbox">
+          <aside class="zi-side">
+            <div class="zi-tools">
+              <div style="display:flex;gap:6px">
+                <div class="search" style="flex:1;min-width:0">${icon('search')}<input class="input" id="zin-q" placeholder="Tìm tên, SĐT, nội dung…"></div>
+                <select class="input" id="zin-oa" style="width:118px;flex-shrink:0"><option value="">Mọi OA</option>${d.oas.map(o => `<option value="${esc0(o.id)}">${esc(o.name)}</option>`).join('')}</select>
+              </div>
+              <div class="seg zi-filter" id="zin-f"><button type="button" data-f="all" class="active">Tất cả</button><button type="button" data-f="wait">Chờ trả lời <span class="n" id="zin-nw"></span></button><button type="button" data-f="done">Đã trả lời</button></div>
+            </div>
+            <div class="zi-list" id="zin"></div>
+          </aside>
+          <div class="zi-main" id="zthread"></div>
+        </div>
+        <div class="small muted" style="margin-top:8px">Hộp thư giữ ${'1.500'} tin gần nhất (PH, bot và TVV trả lời trên CRM) nhận qua webhook, kể cả khi bot tắt. Mở 1 hội thoại → tải thêm tối đa 50 tin cũ từ Zalo.</div>
+      </section>
+      <section data-zt="stats">
       <div class="filters"><select class="input" id="zdays">${[1, 7, 14, 30, 90].map(n => `<option value="${n}" ${n === days ? 'selected' : ''}>${n} ngày gần nhất</option>`).join('')}</select>
-        <button class="btn" id="zreload">${icon('refresh')} Làm mới</button>
-        <span class="small muted" id="zlive">Tự cập nhật 10 giây/lần</span></div>
+        <button class="btn" id="zreload">${icon('refresh')} Làm mới</button></div>
       <div class="grid-2" id="zsum"></div>
+      <div class="card"><div class="card-head"><h2>Hội thoại gần đây</h2></div><div id="zrec"></div></div>
+      <div class="card"><div class="card-head"><h2>Sự kiện (từ lúc server khởi động)</h2></div><div id="zev"></div></div>
+      </section>
+      <section data-zt="quick">
       <div class="card"><div class="card-head"><h2>Chat nhanh &amp; từ khoá</h2><button class="btn btn-primary btn-sm" id="qadd">${icon('plus')} Thêm chat nhanh</button></div>
         <div class="card-pad small muted" style="padding-top:0">Tin PH khớp từ khoá → bot gửi nội dung chat nhanh đó. Khớp linh hoạt: không phân biệt dấu / hoa thường, hiểu viết tắt (k, ko, hong → không; dc → được; gv → giáo viên…), các chữ không cần liền nhau hay đúng thứ tự (cách nhau tối đa 3 chữ). Tin đầu khớp từ khoá thì gửi chat nhanh thay câu chào chung. Tin sau chỉ gửi khi TVV chưa vào trả lời; mỗi mẫu 1 lần/hội thoại, tối đa 3 tin tự động. Nhiều mẫu cùng khớp thì lấy mẫu đứng trên.</div>
         <div id="qlist"></div>
@@ -1859,6 +1882,8 @@ async function aZalo(v) {
           <button class="btn" id="qtestb">${icon('search')} Thử khớp</button>
           <div id="qtestr" class="small" style="flex-basis:100%"></div>
         </div></div>
+      </section>
+      <section data-zt="settings">
       <div class="grid-2">
         <form class="card card-pad" id="zcfg">
           <h2 style="margin-top:0">Cài đặt bot</h2>
@@ -1868,7 +1893,7 @@ async function aZalo(v) {
           <div class="field" style="padding:12px;border:1px solid var(--border);border-radius:10px">
             <label style="display:flex;gap:8px;align-items:center;font-weight:600"><input type="checkbox" name="test_only" ${c.test_only ? 'checked' : ''}> Chế độ thử: chỉ trả lời user trong danh sách dưới</label>
             <div id="ztu" style="margin-top:8px"></div>
-            <div class="small muted" style="margin-top:6px">Thêm user: nhắn vào OA từ Zalo của bạn một câu dễ nhận (vd. “test bot 123”), rồi tìm ở mục <b>Tin mới nhận</b> bên dưới và bấm “Thêm vào danh sách thử”.</div>
+            <div class="small muted" style="margin-top:6px">Thêm user: nhắn vào OA từ Zalo của bạn một câu dễ nhận (vd. “test bot 123”), rồi mở hội thoại đó ở tab <b>Hộp thư</b> và bấm “Thêm vào danh sách thử”.</div>
           </div>
           <div class="field"><label>Chờ trước khi gửi (giây)</label><input class="input" type="number" name="delay_s" min="0" max="240" value="${c.delay_s}"><div class="small muted">Gom các tin PH gửi liền nhau; nếu TVV trả lời trong lúc chờ thì bot không gửi.</div></div>
           <div class="field"><label>Tính là hội thoại mới khi PH im lặng quá (phút)</label><input class="input" type="number" name="gap_min" min="10" value="${c.gap_min}"></div>
@@ -1906,10 +1931,14 @@ async function aZalo(v) {
           </form>
         </div>
       </div>
-      <div class="card"><div class="card-head"><h2>Tin mới nhận</h2><span class="small muted">300 tin gần nhất từ lúc server khởi động, kể cả khi bot tắt</span></div>
-        <div class="card-pad" style="padding-top:0"><input class="input" id="zin-q" placeholder="Tìm theo nội dung tin hoặc user id, vd. “test bot 123”"></div><div id="zin"></div></div>
-      <div class="card"><div class="card-head"><h2>Hội thoại gần đây</h2></div><div id="zrec"></div></div>
-      <div class="card"><div class="card-head"><h2>Sự kiện (từ lúc server khởi động)</h2></div><div id="zev"></div></div>`;
+      </section>`;
+    const showTab = t => {
+      tab = t; store.set('zalo_tab', t);
+      $$('#ztab button').forEach(b => b.classList.toggle('active', b.dataset.t === t));
+      $$('#zb [data-zt]').forEach(x => { x.hidden = x.dataset.zt !== t; });
+    };
+    showTab(tab);
+    $('#ztab').onclick = e => { const b = e.target.closest('[data-t]'); if (b) showTab(b.dataset.t); };
     const oaName = id => (d.oas.find(o => o.id === id) || {}).name || id || '';
     const hm = t => `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
     const paintSum = () => { $('#zsum').innerHTML = sumCard('Có bot', d.summary.bot, 'Hội thoại bot được phép gửi tin đầu') + sumCard('Không bot (đối chứng)', d.summary.control, 'Chế độ A/B hoặc Chỉ đo: bot không gửi, chỉ ghi thời gian TVV trả lời'); };
@@ -1941,15 +1970,121 @@ async function aZalo(v) {
           <button type="button" class="btn btn-sm btn-ghost" data-tudel="${i}" aria-label="Bỏ">${icon('x')}</button></div>`).join('')
         : '<div class="small muted">Chưa có user thử nào: bật chế độ thử thì bot sẽ không trả lời ai.</div>';
     };
-    const hmd = t => `${fmtDM(ymd(t))} ${hm(t)}`;
     const fold0 = x => String(x || '').normalize('NFD').replace(/\p{Mn}/gu, '').replace(/đ/gi, 'd').toLowerCase().trim();
+    /* ---- hộp thư kiểu CRM: danh sách hội thoại (trái) + khung chat (phải) ---- */
+    const IB = { f: 'all', oa: '', sel: store.get('zalo_sel') || '', hist: {}, loading: {} };
+    const seen = JSON.parse(store.get('zalo_seen') || '{}');
+    const kOf = (oa, uid) => oa + '|' + uid;
+    const prof = (oa, uid) => (d.profiles || {})[oa + ':' + uid] || {};
+    const nameOf = (oa, uid) => prof(oa, uid).name || 'PH …' + String(uid).slice(-5);
+    const AV_COLORS = ['#E03E3E', '#1D4ED8', '#15803D', '#B45309', '#7C3AED', '#0E7490', '#BE185D'];
+    const avatar = (oa, uid, big) => {
+      const p = prof(oa, uid), n = nameOf(oa, uid);
+      const ini = p.name ? p.name.trim().split(/\s+/).slice(-2).map(w => w[0]).join('').toUpperCase() : 'PH';
+      const col = AV_COLORS[[...String(uid)].reduce((a, ch) => a + ch.charCodeAt(0), 0) % AV_COLORS.length];
+      return `<span class="zi-av${big ? ' big' : ''}" style="background:${col}">${p.avatar ? `<img src="${esc0(p.avatar)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : ''}${esc(ini)}</span>`;
+    };
+    const ago = s => s < 60 ? 'vừa xong' : s < 3600 ? Math.floor(s / 60) + ' phút' : s < 86400 ? Math.floor(s / 3600) + ' giờ' : Math.floor(s / 86400) + ' ngày';
+    const whenShort = at => { const t = new Date(at * 1000), now = new Date(); return ymd(t) === ymd(now) ? hm(t) : fmtDM(ymd(t)); };
+    const convs = () => {
+      const m = new Map();
+      for (const x of d.inbox) {
+        const k = kOf(x.oa, x.uid);
+        let c = m.get(k);
+        if (!c) m.set(k, c = { k, oa: x.oa, uid: x.uid, msgs: [] });
+        c.msgs.push(x);
+      }
+      const now = Date.now() / 1000;
+      return [...m.values()].map(c => {
+        const last = c.msgs[c.msgs.length - 1];
+        let i = c.msgs.length; while (i > 0 && c.msgs[i - 1].by === 'ph') i--;
+        const waitFrom = i < c.msgs.length ? c.msgs[i].at : null;
+        const unread = c.msgs.filter(x => x.by === 'ph' && x.at > (seen[c.k] || 0)).length;
+        return { ...c, last, waitFrom, wait: waitFrom ? now - waitFrom : 0, unread,
+                 hay: fold0(nameOf(c.oa, c.uid) + ' ' + c.uid + ' ' + c.msgs.map(x => x.text).join(' ')) };
+      }).sort((a, b) => b.last.at - a.last.at);
+    };
+    const markSeen = c => {
+      const t = c.msgs.reduce((a, x) => Math.max(a, x.at), 0);
+      if ((seen[c.k] || 0) >= t) return;
+      seen[c.k] = t;
+      const keep = Object.entries(seen).sort((a, b) => b[1] - a[1]).slice(0, 500);
+      store.set('zalo_seen', JSON.stringify(Object.fromEntries(keep)));
+    };
+    const who = x => x.by === 'ph' ? '' : x.by === 'bot' ? 'Bot: ' : 'TVV: ';
     const paintInbox = () => {
-      const q = fold0($('#zin-q').value);
-      const list = d.inbox.filter(m => !q || fold0(m.text).includes(q) || m.uid.includes(q)).slice(0, 50);
-      $('#zin').innerHTML = list.length ? list.map(m => `<div style="display:flex;gap:12px;align-items:center;padding:8px 20px;border-top:1px solid var(--border)">
-          <div style="flex:1;min-width:0"><div class="small muted">${hmd(new Date(m.at * 1000))} · ${esc(oaName(m.oa))} · <code>${esc(m.uid)}</code></div><div>${esc(m.text)}</div></div>
-          ${tuKey(m.oa, m.uid) ? '<span class="badge green">Đang trong danh sách thử</span>' : `<button type="button" class="btn btn-sm" data-tuadd="${esc0(m.oa)}|${esc0(m.uid)}">${icon('plus')} Thêm vào danh sách thử</button>`}</div>`).join('')
-        : emptyState(d.inbox.length ? 'Không có tin khớp' : 'Chưa nhận tin nào (cần kết nối OA + cấu hình webhook)');
+      const all = convs(), q = fold0($('#zin-q').value);
+      $('#zin-nw').textContent = all.filter(c => c.waitFrom).length || '';
+      const list = all.filter(c => (!IB.oa || c.oa === IB.oa) && (IB.f === 'all' || (IB.f === 'wait') === !!c.waitFrom) && (!q || c.hay.includes(q)));
+      $('#zin').innerHTML = list.length ? list.map(c => `<button type="button" class="zi-item${c.k === IB.sel ? ' active' : ''}${c.unread && c.k !== IB.sel ? ' unread' : ''}" data-k="${esc0(c.k)}">
+          ${avatar(c.oa, c.uid)}
+          <span class="zi-body">
+            <span class="zi-row"><b class="zi-name">${esc(nameOf(c.oa, c.uid))}</b><span class="zi-time">${whenShort(c.last.at)}</span></span>
+            <span class="zi-row"><span class="zi-prev">${esc(who(c.last) + (c.last.text || ''))}</span>${c.unread && c.k !== IB.sel ? `<span class="zi-dot">${c.unread}</span>` : ''}</span>
+            <span class="zi-row zi-meta"><span class="zi-oa">${esc(oaName(c.oa))}</span>${c.waitFrom ? `<span class="badge ${c.wait > 300 ? 'red' : 'amber'}">Chờ ${ago(c.wait)}</span>` : ''}${tuKey(c.oa, c.uid) ? '<span class="badge green">Thử</span>' : ''}</span>
+          </span></button>`).join('')
+        : emptyState(d.inbox.length ? 'Không có hội thoại khớp' : 'Chưa nhận tin nào (cần kết nối OA + cấu hình webhook)');
+      paintThread(all.find(c => c.k === IB.sel));
+    };
+    const dayLabel = at => { const t = ymd(new Date(at * 1000)), now = new Date(); return t === ymd(now) ? 'Hôm nay' : t === ymd(new Date(now - 864e5)) ? 'Hôm qua' : fmtDate(t); };
+    let paintedK = '', paintedHtml = '';
+    const paintThread = c => {
+      const box = $('#zthread');
+      $('#zinbox').classList.toggle('show-thread', !!c);
+      if (!c) { paintedK = paintedHtml = ''; box.innerHTML = `<div class="zi-empty">${icon('message')}<div>Chọn 1 hội thoại để xem tin nhắn</div></div>`; return; }
+      markSeen(c);
+      const h = IB.hist[c.k];
+      let msgs = c.msgs;
+      if (h && h.messages) {             // lịch sử từ Zalo + tin mới hơn trong bộ nhớ
+        const top = h.messages.reduce((a, x) => Math.max(a, x.at), 0);
+        msgs = h.messages.concat(c.msgs.filter(x => x.at > top || !h.messages.some(y => Math.abs(y.at - x.at) <= 2 && y.text === x.text && (y.by === 'ph') === (x.by === 'ph'))))
+          .sort((a, b) => a.at - b.at);
+      }
+      let lastDay = '';
+      const body = msgs.map(x => {
+        const dl = dayLabel(x.at), sep = dl !== lastDay ? `<div class="zi-day"><span>${dl}</span></div>` : '';
+        lastDay = dl;
+        const out = x.by !== 'ph';
+        return `${sep}<div class="zi-msg ${out ? 'out ' + x.by : 'in'}"><div class="zi-bubble">
+            ${out ? `<div class="zi-from">${x.by === 'bot' ? 'Bot' : 'Tư vấn viên'}</div>` : ''}
+            ${x.img ? `<a href="${esc0(x.img)}" target="_blank" rel="noopener noreferrer"><img src="${esc0(x.img)}" alt="" referrerpolicy="no-referrer" loading="lazy"></a>` : ''}
+            ${x.text && !(x.img && /^\[(Ảnh|GIF|Sticker)\]$/.test(x.text)) ? `<div class="zi-text">${esc(x.text)}</div>` : ''}
+            <div class="zi-at">${hm(new Date(x.at * 1000))}</div></div></div>`;
+      }).join('');
+      const html = `<div class="zi-head">
+          <button type="button" class="btn btn-ghost btn-sm zi-back" aria-label="Quay lại">${icon('chevL')}</button>
+          ${avatar(c.oa, c.uid, true)}
+          <div style="flex:1;min-width:0"><div class="zi-hname">${esc(nameOf(c.oa, c.uid))}</div>
+            <div class="small muted zi-hsub">${esc(oaName(c.oa))} · <code title="User id (theo OA)">${esc(c.uid)}</code>
+              <button type="button" class="btn btn-ghost btn-sm" data-copy="${esc0(c.uid)}" title="Sao chép user id" style="padding:2px 4px">${icon('copy')}</button></div></div>
+          ${c.waitFrom ? `<span class="badge ${c.wait > 300 ? 'red' : 'amber'}">PH chờ ${ago(c.wait)}</span>` : '<span class="badge green">Đã trả lời</span>'}
+          ${tuKey(c.oa, c.uid) ? '<span class="badge green">Trong danh sách thử</span>' : `<button type="button" class="btn btn-sm" data-tuadd="${esc0(c.oa)}|${esc0(c.uid)}">${icon('plus')} Thêm vào danh sách thử</button>`}
+        </div>
+        <div class="zi-msgs">${h && h.messages ? '' : `<div class="zi-day"><span>${IB.loading[c.k] ? 'Đang tải lịch sử từ Zalo…' : h && h.error ? esc(h.error) + ' · <a href="#" data-hist>Thử lại</a>' : '<a href="#" data-hist>Tải tin cũ hơn từ Zalo</a>'}</span></div>`}${body}</div>`;
+      if (html === paintedHtml && paintedK === c.k) return;      // không có gì mới → giữ nguyên (không nháy ảnh)
+      const old = $('.zi-msgs', box), top = old ? old.scrollTop : 0;
+      const atBottom = !old || old.scrollHeight - old.scrollTop - old.clientHeight < 60;
+      box.innerHTML = html;
+      const mb = $('.zi-msgs', box);
+      mb.scrollTop = atBottom || paintedK !== c.k ? mb.scrollHeight : top;
+      paintedK = c.k; paintedHtml = html;
+    };
+    const loadHist = async c => {
+      if (!c || IB.loading[c.k]) return;
+      IB.loading[c.k] = true; paintThread(c);
+      try {
+        const r = await api('/admin/zalo/thread', { query: { oa: c.oa, uid: c.uid } });
+        IB.hist[c.k] = r;
+        if (r.profile && r.profile.name) { d.profiles = d.profiles || {}; d.profiles[c.oa + ':' + c.uid] = r.profile; }
+      } catch (e) { IB.hist[c.k] = { error: e.message || 'Không tải được lịch sử' }; }
+      IB.loading[c.k] = false;
+      paintInbox();
+    };
+    const openConv = k => {
+      IB.sel = k; store.set('zalo_sel', k);
+      paintInbox();
+      const c = convs().find(x => x.k === k);
+      if (c && !IB.hist[k]) loadHist(c);
     };
     /* nói rõ bot đang gửi cho ai (theo lựa chọn trên form, kể cả khi chưa bấm Lưu) */
     const paintModeHint = () => {
@@ -1970,11 +2105,23 @@ async function aZalo(v) {
     $('#zcfg').test_only.onchange = paintModeHint;
     $$('[data-oa]').forEach(x => x.onchange = paintModeHint);
     $('#zin-q').oninput = paintInbox;
-    $('#zin').onclick = e => {
-      const b = e.target.closest('[data-tuadd]'); if (!b) return;
+    $('#zin-oa').onchange = e => { IB.oa = e.target.value; paintInbox(); };
+    $('#zin-f').onclick = e => {
+      const b = e.target.closest('[data-f]'); if (!b) return;
+      IB.f = b.dataset.f; $$('#zin-f button').forEach(x => x.classList.toggle('active', x === b)); paintInbox();
+    };
+    $('#zin').onclick = e => { const b = e.target.closest('[data-k]'); if (b) openConv(b.dataset.k); };
+    $('#zthread').onclick = e => {
+      const t = e.target;
+      if (t.closest('.zi-back')) { IB.sel = ''; store.set('zalo_sel', ''); paintInbox(); return; }
+      if (t.closest('[data-hist]')) { e.preventDefault(); loadHist(convs().find(x => x.k === IB.sel)); return; }
+      const cp = t.closest('[data-copy]');
+      if (cp) { navigator.clipboard.writeText(cp.dataset.copy).then(() => toast('Đã sao chép user id')); return; }
+      const b = t.closest('[data-tuadd]'); if (!b) return;
       const [oa, uid] = b.dataset.tuadd.split('|');
       testUsers.push({ oa, uid, note: '' }); saveTU(b, 'Đã thêm vào danh sách thử');
     };
+    if (IB.sel && convs().some(x => x.k === IB.sel) && !IB.hist[IB.sel]) openConv(IB.sel);
     $('#ztu').onclick = e => {
       const b = e.target.closest('[data-tudel]'); if (!b) return;
       testUsers.splice(+b.dataset.tudel, 1); saveTU(b, 'Đã bỏ khỏi danh sách thử');
@@ -1986,11 +2133,13 @@ async function aZalo(v) {
 
     /* ---- tự cập nhật: chỉ vẽ lại khi dữ liệu đổi (giữ trang đang xem của bảng nếu không có gì mới) ---- */
     live = async () => {
-      const n = await api('/admin/zalo', { query: { days } });
+      const n = await api('/admin/zalo', { query: { days, inbox_v: d.inbox_v } });
       if (!$('#zsum')) return;
       const sig = x => JSON.stringify([x.summary, x.recent, x.events]);
       if (sig(n) !== sig(d)) { Object.assign(d, { summary: n.summary, recent: n.recent, events: n.events }); paintLive(); }
-      if (JSON.stringify(n.inbox) !== JSON.stringify(d.inbox)) { d.inbox = n.inbox; paintInbox(); }
+      if (n.inbox) { d.inbox = n.inbox; d.profiles = { ...(d.profiles || {}), ...n.profiles }; }
+      d.inbox_v = n.inbox_v;
+      paintInbox();                     /* vẽ lại mỗi lần để đồng hồ "Chờ x phút" chạy */
       $('#zlive').textContent = `Tự cập nhật 10 giây/lần · lần cuối ${new Date().toLocaleTimeString('vi-VN')}`;
     };
 

@@ -1180,8 +1180,16 @@ def zalo_oauth(code: str = "", state: str = "", oa_id: str = "", con=Depends(get
 
 
 @app.get("/api/admin/zalo")
-def zalo_status(days: int = 7, u=Depends(admin_user), con=Depends(get_con)):
-    return zalo_oa.status(con, max(1, min(days, 90)))
+def zalo_status(days: int = 7, inbox_v: int = -1, u=Depends(admin_user), con=Depends(get_con)):
+    return zalo_oa.status(con, max(1, min(days, 90)), inbox_v)
+
+
+@app.get("/api/admin/zalo/thread")
+def zalo_thread(oa: str, uid: str, u=Depends(admin_user), con=Depends(get_con)):
+    try:
+        return zalo_oa.thread(con, oa, uid)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Không tải được lịch sử từ Zalo: {e}")
 
 
 @app.post("/api/admin/zalo")

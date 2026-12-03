@@ -80,7 +80,14 @@ _seen: OrderedDict = OrderedDict()      # msg_id đã xử lý (Zalo có thể g
 _own: dict[str, list] = {}              # user_id → [(text, ts)] tin bot vừa gửi, để không tính là tư vấn viên
 _events: list[dict] = []                # 50 sự kiện gần nhất (gỡ lỗi)
 _known: dict[str, float] = {}           # oa:uid → lúc PH gửi SĐT / mã HV gần nhất (nhớ history_days ngày)
-_inbox: list[dict] = []                 # 300 tin PH gần nhất (chỉ trong bộ nhớ) — để tìm user id của chính mình
+_inbox: list[dict] = []                 # INBOX_MAX tin gần nhất của 2 chiều (PH / bot / TVV) — trang "Hộp thư"
+_inbox_v = 0                            # tăng mỗi khi hộp thư đổi → trang Quản trị chỉ tải lại khi có tin mới
+_profiles: dict[str, dict] = {}         # oa:uid → {name, avatar, at} lấy từ Zalo (user/detail)
+INBOX_MAX = 1500
+ATTACH = {"image": "[Ảnh]", "gif": "[GIF]", "sticker": "[Sticker]", "file": "[Tệp]", "audio": "[Ghi âm]",
+          "voice": "[Ghi âm]", "video": "[Video]", "location": "[Vị trí]", "link": "[Liên kết]",
+          "business_card": "[Danh thiếp]", "photo": "[Ảnh]", "list": "[Tin danh sách]", "reaction": "[Thả cảm xúc]",
+          "nosupport": "[Loại tin Zalo không cho xem qua API]"}
 
 
 class ZaloError(Exception):
@@ -442,10 +449,73 @@ def handle(body: dict) -> None:
                 _seen.popitem(last=False)
     sender = str((body.get("sender") or {}).get("id", ""))
     recip = str((body.get("recipient") or {}).get("id", ""))
+    text = str(msg.get("text") or "")
+    shown, img = _shown(ev, msg, text)
     if ev.startswith("user_send_"):
-        _on_user(recip, sender, ts, ev, str(msg.get("text") or ""))
+        _push(recip, sender, ts, "ph", shown, img)
+        _on_user(recip, sender, ts, ev, text)
     elif ev.startswith("oa_send_"):
-        _on_oa(sender, recip, ts, str(msg.get("text") or ""))
+        by = _on_oa(sender, recip, ts, text)
+        _push(sender, recip, ts, by, shown, img)
+
+
+def _shown(ev: str, msg: dict, text: str) -> tuple[str, str]:
+    """(chữ hiện trong hộp thư, link ảnh nếu là ảnh / GIF / sticker)."""
+    kind = ev.split("_send_", 1)[-1]
+    img = ""
+    for a in msg.get("attachments") or []:
+        pl = a.get("payload") or {}
+        kind = a.get("type") or kind
+        if kind in ("image", "gif", "sticker", "photo"):
+            img = str(pl.get("thumbnail") or pl.get("url") or "")
+        break
+    if text and kind != "link":
+        return text[:2000], img
+    label = ATTACH.get(kind, "[" + kind.replace("_", " ") + "]") if kind != "text" else ""
+    return ((label + " " + text).strip() or label)[:2000], img
+
+
+def _push(oa: str, uid: str, ts: float, by: str, text: str, img: str = ""):
+    """Ghi 1 tin vào hộp thư (by: ph / bot / tvv)."""
+    global _inbox_v
+    if not oa or not uid:
+        return
+    m = {"at": int(ts), "oa": oa, "uid": uid, "by": by, "text": text}
+    if img:
+        m["img"] = img
+    with _lock:
+        _inbox.append(m)
+        del _inbox[:-INBOX_MAX]
+        _inbox_v += 1
+        need = by == "ph" and (oa + ":" + uid) not in _profiles
+        if need:
+            _profiles[oa + ":" + uid] = {"at": time.time()}     # đánh dấu đang lấy, tránh gọi trùng
+    if need:
+        threading.Thread(target=_fetch_profile, args=(oa, uid), daemon=True).start()
+
+
+def _fetch_profile(oa: str, uid: str):
+    """Tên + ảnh đại diện Zalo của PH (để hộp thư hiện tên thay vì user id)."""
+    global _inbox_v
+    con = db.connect()
+    try:
+        q = urllib.parse.urlencode({"data": json.dumps({"user_id": uid})})
+        req = urllib.request.Request(f"https://openapi.zalo.me/v3.0/oa/user/detail?{q}",
+                                     headers=_api_headers(con, access_token(con, oa)))
+        with urllib.request.urlopen(req, timeout=15) as r:
+            res = json.loads(r.read().decode())
+        data = res.get("data") or {}
+        av = data.get("avatars") or {}
+        p = {"name": str(data.get("display_name") or ""), "avatar": str(av.get("120") or data.get("avatar") or ""),
+             "at": time.time()}
+    except Exception as e:  # noqa: BLE001
+        print(f"[zalo_oa] Không lấy được tên PH: {e}")
+        p = {"at": time.time()}
+    finally:
+        con.close()
+    with _lock:
+        _profiles[oa + ":" + uid] = p
+        _inbox_v += 1
 
 
 def is_test_user(c: dict, oa: str, uid: str) -> bool:
@@ -454,10 +524,6 @@ def is_test_user(c: dict, oa: str, uid: str) -> bool:
 
 def _on_user(oa: str, uid: str, ts: float, ev: str, text: str):
     c = cfg()
-    if uid:
-        with _lock:
-            _inbox.append({"at": int(ts), "oa": oa, "uid": uid, "text": (text or ev.replace("user_send_", "(") + ")")[:120]})
-            del _inbox[:-300]
     if not uid or c["mode"] == "off" or oa not in (c.get("oa_on") or []):
         return
     if c.get("test_only", True) and not is_test_user(c, oa, uid):
@@ -496,20 +562,22 @@ def _on_user(oa: str, uid: str, ts: float, ev: str, text: str):
     t.start()
 
 
-def _on_oa(oa: str, uid: str, ts: float, text: str):
+def _on_oa(oa: str, uid: str, ts: float, text: str) -> str:
+    """Tin OA gửi đi → 'bot' nếu là tin bot vừa gửi, còn lại 'tvv' (tư vấn viên trên CRM)."""
     key = oa + ":" + uid
     with _lock:
-        if any(t == text and abs(ts - at) < 180 for t, at in _own.get(key) or []):
-            return                               # chính tin bot vừa gửi
+        if text and any(t == text and abs(ts - at) < 180 for t, at in _own.get(key) or []):
+            return "bot"                         # chính tin bot vừa gửi
         conv = _convs.get(key)
         if not conv:
-            return
+            return "tvv"
         if conv["agent_at"] is None and ts >= conv["start"]:
             conv["agent_at"] = ts
             if conv["status"] in ("pending", "checking", "sending"):
                 conv["status"] = "agent_first"   # tư vấn viên trả lời trước khi bot kịp gửi
             _log_event("Tư vấn viên trả lời", uid, f"sau {int(ts - conv['start'])} giây")
         conv["last"] = max(conv["last"], ts)
+    return "tvv"
 
 
 # "mã HV 12345", "mã học viên: ABC123", "MHV: 123456" (đã bỏ dấu, chữ thường)
@@ -764,7 +832,9 @@ def save_live():
         data = {"at": now,
                 "convs": {k: {**v, "status": v["status"] if v["status"] not in ("pending", "checking", "sending") else "error"}
                           for k, v in _convs.items() if now - v["last"] < c["gap_min"] * 60},
-                "known": {k: t for k, t in _known.items() if now - t < keep}}
+                "known": {k: t for k, t in _known.items() if now - t < keep},
+                "inbox": _inbox[-INBOX_MAX:],
+                "profiles": {k: p for k, p in _profiles.items() if p.get("name")}}
     con = db.connect()
     try:
         db.set_setting(con, "zalo_oa_live", db.dumps(data))
@@ -790,6 +860,13 @@ def _load_live():
             _convs.setdefault(k, v)
         for k, t in (data.get("known") or {}).items():
             _known[k] = max(_known.get(k, 0), float(t))
+        old = data.get("inbox") or []
+        if old:
+            _inbox[:0] = old
+            _inbox.sort(key=lambda m: m["at"])
+            del _inbox[:-INBOX_MAX]
+        for k, p in (data.get("profiles") or {}).items():
+            _profiles.setdefault(k, p)
     print(f"[zalo_oa] Nạp lại {len(data.get('convs') or {})} hội thoại đang mở, {len(data.get('known') or {})} PH đã có SĐT")
 
 
@@ -822,7 +899,7 @@ def _summary(recs: list[dict], sla: int = 300) -> dict:
             "first_in_sla": sum(1 for x in first if x <= sla)}
 
 
-def status(con, days: int = 7) -> dict:
+def status(con, days: int = 7, inbox_v: int = -1) -> dict:
     c = cfg()
     cr = creds(con)
     since = time.time() - days * 86400
@@ -830,7 +907,11 @@ def status(con, days: int = 7) -> dict:
         recs = [r for r in _load_stats() if r["start"] >= since]
         open_ = [_record(v) for v in _convs.values()]
         events = list(reversed(_events))
-        inbox = list(reversed(_inbox))
+        same = inbox_v == _inbox_v
+        inbox = None if same else list(_inbox)
+        profiles = None if same else {k: {"name": p.get("name", ""), "avatar": p.get("avatar", "")}
+                                      for k, p in _profiles.items() if p.get("name")}
+        iv = _inbox_v
     allr = [r for r in recs + open_ if r["status"] != "continued"
             and (r["status"] != "pending" or time.time() - r["start"] > 600)]
     toks = _tokens(con)
@@ -858,5 +939,52 @@ def status(con, days: int = 7) -> dict:
         "summary": {"bot": _summary([r for r in allr if r["group"] == "bot"]),
                     "control": _summary([r for r in allr if r["group"] == "control"])},
         "recent": sorted(recs + open_, key=lambda r: -r["start"])[:100],
-        "events": events, "inbox": inbox,
+        "events": events, "inbox_v": iv,
+        **({} if inbox is None else {"inbox": inbox, "profiles": profiles}),
     }
+
+
+def thread(con, oa: str, uid: str) -> dict:
+    """Lịch sử chat 1 PH lấy thẳng từ Zalo (tối đa 50 tin gần nhất, gồm cả tin trước lúc server khởi động)."""
+    out, prof = [], {}
+    for offset in range(0, 50, 10):
+        q = urllib.parse.urlencode({"data": json.dumps({"user_id": uid, "offset": offset, "count": 10})})
+        req = urllib.request.Request(f"https://openapi.zalo.me/v2.0/oa/conversation?{q}",
+                                     headers=_api_headers(con, access_token(con, oa)))
+        with urllib.request.urlopen(req, timeout=15) as r:
+            res = json.loads(r.read().decode())
+        if res.get("error"):
+            raise ZaloError(f"Zalo lỗi {res.get('error')}: {res.get('message')}")
+        msgs = res.get("data") or []
+        for m in msgs:
+            from_user = str(m.get("from_id") or "") == uid if m.get("from_id") else m.get("src") == 1
+            if from_user and m.get("from_display_name"):
+                prof = {"name": m["from_display_name"], "avatar": m.get("from_avatar") or ""}
+            elif not from_user and m.get("to_display_name") and not prof:
+                prof = {"name": m["to_display_name"], "avatar": m.get("to_avatar") or ""}
+            kind = str(m.get("type") or "text")
+            txt = m.get("message") if isinstance(m.get("message"), str) else ""
+            img = str(m.get("thumb") or m.get("url") or "") if kind in ("photo", "image", "gif", "sticker") else ""
+            if kind != "text":
+                label = ATTACH.get(kind, "[" + kind + "]")
+                txt = txt if kind == "link" and txt else (txt if txt and not img else label)
+            out.append({"at": int(int(m.get("time") or 0) / 1000), "by": "ph" if from_user else "oa",
+                        "text": (txt or "")[:2000], **({"img": img} if img else {})})
+        if len(msgs) < 10:
+            break
+    out.sort(key=lambda m: m["at"])
+    # tin OA: đánh dấu tin nào do bot gửi (khớp với hộp thư trong bộ nhớ)
+    with _lock:
+        mine = {(m["at"], m["text"]) for m in _inbox if m["oa"] == oa and m["uid"] == uid and m["by"] == "bot"}
+        if prof.get("name"):
+            _profiles[oa + ":" + uid] = {**prof, "at": time.time()}
+    # tin bot gửi trước lúc server khởi động (không còn trong bộ nhớ): nhận theo mẫu tin / chat nhanh của bot
+    c = cfg()
+    heads = [(c.get(k) or "").replace("{hours}", c.get("hours") or "") for k in ("tpl_ask", "tpl_ack", "tpl_off", "tpl_kw_ask")]
+    heads += [q.get("text") or "" for q in quick_list()]
+    heads = {fold(h.strip())[:40] for h in heads if len(h.strip()) >= 20}
+    for m in out:
+        if m["by"] == "oa":
+            bot = any(abs(m["at"] - a) <= 2 and t == m["text"] for a, t in mine) or fold(m["text"].strip())[:40] in heads
+            m["by"] = "bot" if bot else "tvv"
+    return {"messages": out, "profile": prof}
