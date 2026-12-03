@@ -175,7 +175,7 @@ async function aSchedule(v) {
     const m = view === 'month';
     $('#copy').hidden = m;
     $('#auto').innerHTML = `${icon('refresh')} ${m ? 'Tự xếp ca cả tháng' : 'Tự xếp ca'}`;
-    $('#sync').innerHTML = `${icon('check')} ${m ? 'Duyệt lịch tháng' : 'Duyệt lịch tuần'}`;
+    $('#sync').innerHTML = `${icon('check')} ${m ? 'Duyệt tuần kế tiếp' : 'Duyệt lịch tuần'}`;
     $('#this').textContent = m ? 'Tháng đang chia' : 'Tuần này';
   };
   const load = async () => {
@@ -190,7 +190,7 @@ async function aSchedule(v) {
     $('#board').innerHTML = boardHTML(Array.from({ length: 7 }, (_, i) => ymd(addDays(boardStart, i))));
   };
   /* chia ca theo tháng: các tuần của tháng xếp chồng, mỗi tuần 1 bảng như chế độ tuần */
-  const WST = w => w.approved_at ? '<span class="badge green">Đã duyệt</span>' : w.generated_at ? '<span class="badge amber">Bản nháp tự xếp — CTV chưa thấy</span>'
+  const WST = w => w.approved_at ? '<span class="badge green">Đã duyệt · CTV đã thấy</span>' : w.generated_at ? '<span class="badge amber">Chưa duyệt — CTV chưa thấy</span>'
     : w.auto_rows ? '<span class="badge amber">Có ca tự xếp</span>' : '<span class="badge">Chưa tự xếp</span>';
   const loadMonth = async () => {
     [mon, users] = await Promise.all([api('/admin/month', { query: { ym: boardMonth } }), users.length ? users : api('/admin/users')]);
@@ -201,8 +201,8 @@ async function aSchedule(v) {
     const nApproved = mon.weeks.filter(w => w.approved_at).length;
     const dl = mon.deadline.slice(11, 16) + ' ' + fmtDM(mon.deadline.slice(0, 10)), gt = mon.gen_time.slice(11, 16) + ' ' + fmtDM(mon.gen_time.slice(0, 10));
     $('#wk-st').innerHTML = `<div class="wk-st card card-pad">
-      <div>${nApproved === mon.weeks.length ? '<span class="badge green">Đã duyệt cả tháng</span>' : nApproved ? `<span class="badge amber">Đã duyệt ${nApproved}/${mon.weeks.length} tuần</span>` : mon.weeks.some(w => w.generated_at) ? '<span class="badge amber">Bản nháp tự xếp — chờ duyệt</span>' : mon.reg_open ? '<span class="badge blue">Đang nhận đăng ký</span>' : '<span class="badge">Chưa tự xếp</span>'}
-        <span class="small muted">Tháng gồm các tuần có ngày thứ 5 thuộc ${fmtYM(boardMonth).toLowerCase()} (giống cách CTV đăng ký theo tháng). Hạn đăng ký ${dl} · hệ thống tự xếp cả tháng lúc ${gt}, hoặc bấm “Tự xếp ca cả tháng”.</span></div>
+      <div>${nApproved === mon.weeks.length ? '<span class="badge green">Đã duyệt cả tháng</span>' : nApproved ? `<span class="badge amber">Đã duyệt ${nApproved}/${mon.weeks.length} tuần — CTV chỉ thấy các tuần đã duyệt</span>` : mon.weeks.some(w => w.generated_at) ? '<span class="badge amber">Bản nháp tự xếp — chờ duyệt</span>' : mon.reg_open ? '<span class="badge blue">Đang nhận đăng ký</span>' : '<span class="badge">Chưa tự xếp</span>'}
+        <span class="small muted">Tháng gồm các tuần có ngày thứ 5 thuộc ${fmtYM(boardMonth).toLowerCase()} (giống cách CTV đăng ký theo tháng). Xếp cả tháng một lần, nhưng <b>duyệt từng tuần</b>: CTV chỉ thấy tuần đã duyệt. Hạn đăng ký ${dl} · hệ thống tự xếp cả tháng lúc ${gt}, hoặc bấm “Tự xếp ca cả tháng”.</span></div>
       <div class="small muted" style="margin-top:6px">${mon.registered}/${mon.active_ctv} CTV đã đăng ký lịch rảnh ${fmtYM(boardMonth).toLowerCase()} · <a href="#availability" id="go-av">xem đăng ký</a></div>
       ${short.length ? `<div class="low-list" style="margin-top:8px">${short.map(x => `<span class="chip-low">${dowOf(x.date)} ${fmtDM(x.date)} · ${G[x.group] || x.group}: ${x.have}/${x.need} <b>thiếu ${x.need - x.have}</b>${x.registered <= x.have ? ' (hết người đăng ký)' : ''}</span>`).join('')}</div>` : ''}
     </div>`;
@@ -210,7 +210,7 @@ async function aSchedule(v) {
     $('#board').innerHTML = mon.weeks.map(w => {
       const d0 = parseDate(w.week);
       return `<div class="mweek"><div class="mweek-h"><b>Tuần ${fmtDM(w.week)} – ${fmtDM(ymd(addDays(d0, 6)))}</b> ${WST(w)}
-        <span style="flex:1"></span><button class="btn btn-sm" data-wk="${w.week}">Xem / duyệt tuần này</button></div>
+        <span style="flex:1"></span><button class="btn btn-sm" data-wk="${w.week}">Xem tuần này</button><button class="btn btn-sm ${w.approved_at ? '' : 'btn-primary'}" data-wap="${w.week}">${w.approved_at ? 'Duyệt lại / bỏ duyệt' : 'Duyệt tuần này'}</button></div>
         ${boardHTML(Array.from({ length: 7 }, (_, i) => ymd(addDays(d0, i))))}</div>`;
     }).join('');
   };
@@ -229,6 +229,8 @@ async function aSchedule(v) {
   };
 
   $('#board').onclick = async e => {
+    const wap = e.target.closest('[data-wap]');
+    if (wap) return weekSyncDialog(wap.dataset.wap, load);
     const wkb = e.target.closest('[data-wk]');
     if (wkb) { boardStart = parseDate(wkb.dataset.wk); view = 'week'; store.set('sched_view', 'week'); return load(); }
     const rm = e.target.closest('[data-rm]'), add = e.target.closest('[data-add]'), pill = !rm && e.target.closest('[data-edit-s]');
@@ -332,15 +334,12 @@ async function aSchedule(v) {
     });
   }
 
-  $('#sync').onclick = async e => {
+  $('#sync').onclick = () => {
     if (view !== 'month') return weekSyncDialog(ymd(boardStart), load);
-    const btn = e.currentTarget, push = mon.sheet_ready;
-    if (!(await confirmDialog(`Duyệt lịch ${fmtYM(boardMonth).toLowerCase()}?`, `Duyệt cả ${mon.weeks.length} tuần (${fmtDM(mon.start)} – ${fmtDM(mon.end)}). CTV sẽ thấy lịch và nhận thông báo lịch tháng đã chốt.${push ? ' Lịch từng tuần cũng được ghi lên Google Sheet.' : ''}`, 'Duyệt'))) return;
-    run(btn, async () => {
-      const r = await api('/admin/month/approve', { method: 'POST', body: { ym: boardMonth, push } });
-      r.push_error ? toast(`Đã duyệt ${r.weeks} tuần, nhưng chưa ghi được sheet: ${r.push_error}`, 'error') : toast(`Đã duyệt lịch tháng (${r.weeks} tuần)${r.pushed ? ' & ghi lên Google Sheet' : ''}`);
-      load();
-    });
+    // theo tháng: duyệt từng tuần — mở tuần sớm nhất chưa duyệt (có ca)
+    const w = mon.weeks.find(x => !x.approved_at && (x.generated_at || x.auto_rows));
+    if (!w) return toast('Các tuần có lịch của tháng này đều đã duyệt', 'info');
+    weekSyncDialog(w.week, load);
   };
   $('#auto').onclick = async e => {
     const btn = e.currentTarget;

@@ -1045,31 +1045,6 @@ def admin_month_auto(body: dict = Body(...), u=Depends(admin_user), con=Depends(
     return rep
 
 
-@app.post("/api/admin/month/approve")
-def admin_month_approve(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con)):
-    ym = body["ym"]
-    weeks = [w for w in autoschedule.month_weeks(ym)
-             if con.execute("SELECT 1 FROM schedules WHERE date BETWEEN ? AND ?", (w.isoformat(), (w + timedelta(days=6)).isoformat())).fetchone()]
-    if not weeks:
-        err("Tháng này chưa có ca nào")
-    for w in weeks:
-        autoschedule.set_status(con, w.isoformat(), approved_at=now_str(), approved_by=u["name"])
-    y, m = ym.split("-")
-    rng = f"{weeks[0].strftime('%d/%m')} – {(weeks[-1] + timedelta(days=6)).strftime('%d/%m')}"
-    con.execute("INSERT INTO notifications(title, body, created_at) VALUES (?,?,?)",
-                (f"Lịch trực tháng {int(m)}/{y} đã chốt", f"Lịch {rng}. Xem ca của bạn ở mục Lịch làm việc.", now_str()))
-    log(con, u, f"Duyệt lịch tháng {int(m)}/{y} ({len(weeks)} tuần, {rng})")
-    out = {"ok": True, "weeks": len(weeks), "pushed": 0}
-    if body.get("push") and db.get_setting(con, "sync_url"):
-        for w in weeks:
-            try:
-                out["pushed"] += bool(sheet_sync_push({"start": w.isoformat()}, u, con)["ok"])
-            except HTTPException as e:  # đã duyệt; chỉ báo lỗi ghi sheet
-                out["push_error"] = f"Tuần {w.strftime('%d/%m')}: {e.detail}"
-                break
-    return out
-
-
 @app.post("/api/admin/week/approve")
 def admin_week_approve(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con)):
     ws = autoschedule.monday(date.fromisoformat(body["start"]))
