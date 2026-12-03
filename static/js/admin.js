@@ -2060,7 +2060,7 @@ async function aZalo(v) {
           ${c.waitFrom ? `<span class="badge ${c.wait > 300 ? 'red' : 'amber'}">PH chờ ${ago(c.wait)}</span>` : '<span class="badge green">Đã trả lời</span>'}
           ${tuKey(c.oa, c.uid) ? '<span class="badge green">Trong danh sách thử</span>' : `<button type="button" class="btn btn-sm" data-tuadd="${esc0(c.oa)}|${esc0(c.uid)}">${icon('plus')} Thêm vào danh sách thử</button>`}
         </div>
-        <div class="zi-msgs">${h && h.messages ? '' : `<div class="zi-day"><span>${IB.loading[c.k] ? 'Đang tải lịch sử từ Zalo…' : h && h.error ? esc(h.error) + ' · <a href="#" data-hist>Thử lại</a>' : '<a href="#" data-hist>Tải tin cũ hơn từ Zalo</a>'}</span></div>`}${body}</div>`;
+        <div class="zi-msgs">${h && h.messages ? '' : `<div class="zi-day"><span>${IB.loading[c.k] ? 'Đang tải lịch sử từ Zalo…' : d.geo_blocked ? 'Chỉ hiện tin nhận được từ lúc server chạy · Zalo chặn xem lịch sử cũ từ server ở nước ngoài' : h && h.error ? esc(h.error) + ' · <a href="#" data-hist>Thử lại</a>' : '<a href="#" data-hist>Tải tin cũ hơn từ Zalo</a>'}</span></div>`}${body}</div>`;
       if (html === paintedHtml && paintedK === c.k) return;      // không có gì mới → giữ nguyên (không nháy ảnh)
       const old = $('.zi-msgs', box), top = old ? old.scrollTop : 0;
       const atBottom = !old || old.scrollHeight - old.scrollTop - old.clientHeight < 60;
@@ -2076,7 +2076,11 @@ async function aZalo(v) {
         const r = await api('/admin/zalo/thread', { query: { oa: c.oa, uid: c.uid } });
         IB.hist[c.k] = r;
         if (r.profile && r.profile.name) { d.profiles = d.profiles || {}; d.profiles[c.oa + ':' + c.uid] = r.profile; }
-      } catch (e) { IB.hist[c.k] = { error: e.message || 'Không tải được lịch sử' }; }
+      } catch (e) {
+        const msg = e.message || 'Không tải được lịch sử';
+        if (/IP Việt Nam/.test(msg)) d.geo_blocked = true;
+        IB.hist[c.k] = { error: msg };
+      }
       IB.loading[c.k] = false;
       paintInbox();
     };
@@ -2084,7 +2088,7 @@ async function aZalo(v) {
       IB.sel = k; store.set('zalo_sel', k);
       paintInbox();
       const c = convs().find(x => x.k === k);
-      if (c && !IB.hist[k]) loadHist(c);
+      if (c && !IB.hist[k] && !d.geo_blocked) loadHist(c);
     };
     /* nói rõ bot đang gửi cho ai (theo lựa chọn trên form, kể cả khi chưa bấm Lưu) */
     const paintModeHint = () => {
@@ -2138,7 +2142,7 @@ async function aZalo(v) {
       const sig = x => JSON.stringify([x.summary, x.recent, x.events]);
       if (sig(n) !== sig(d)) { Object.assign(d, { summary: n.summary, recent: n.recent, events: n.events }); paintLive(); }
       if (n.inbox) { d.inbox = n.inbox; d.profiles = { ...(d.profiles || {}), ...n.profiles }; }
-      d.inbox_v = n.inbox_v;
+      d.inbox_v = n.inbox_v; d.geo_blocked = n.geo_blocked;
       paintInbox();                     /* vẽ lại mỗi lần để đồng hồ "Chờ x phút" chạy */
       $('#zlive').textContent = `Tự cập nhật 10 giây/lần · lần cuối ${new Date().toLocaleTimeString('vi-VN')}`;
     };

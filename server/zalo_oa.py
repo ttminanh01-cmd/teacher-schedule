@@ -82,6 +82,20 @@ _events: list[dict] = []                # 50 sự kiện gần nhất (gỡ lỗ
 _known: dict[str, float] = {}           # oa:uid → lúc PH gửi SĐT / mã HV gần nhất (nhớ history_days ngày)
 _inbox: list[dict] = []                 # INBOX_MAX tin gần nhất của 2 chiều (PH / bot / TVV) — trang "Hộp thư"
 _inbox_v = 0                            # tăng mỗi khi hộp thư đổi → trang Quản trị chỉ tải lại khi có tin mới
+_geo_until = 0.0                        # Zalo lỗi -501 (IP server ngoài VN) → ngừng gọi API thông tin cá nhân tới lúc này
+GEO_MSG = "Zalo chỉ cho xem lịch sử chat và tên phụ huynh khi gọi từ IP Việt Nam (server đang ở nước ngoài)"
+
+
+def _geo_check(res: dict):
+    """Gặp lỗi -501 → nhớ 6 giờ để khỏi gọi lại vô ích."""
+    global _geo_until
+    if res.get("error") == -501:
+        _geo_until = time.time() + 6 * 3600
+        raise ZaloError(GEO_MSG)
+
+
+def geo_blocked() -> bool:
+    return time.time() < _geo_until
 _profiles: dict[str, dict] = {}         # oa:uid → {name, avatar, at} lấy từ Zalo (user/detail)
 INBOX_MAX = 1500
 ATTACH = {"image": "[Ảnh]", "gif": "[GIF]", "sticker": "[Sticker]", "file": "[Tệp]", "audio": "[Ghi âm]",
@@ -497,6 +511,10 @@ def _push(oa: str, uid: str, ts: float, by: str, text: str, img: str = ""):
 def _fetch_profile(oa: str, uid: str):
     """Tên + ảnh đại diện Zalo của PH (để hộp thư hiện tên thay vì user id)."""
     global _inbox_v
+    if geo_blocked():
+        with _lock:
+            _profiles.pop(oa + ":" + uid, None)          # thử lại khi hết chặn
+        return
     con = db.connect()
     try:
         q = urllib.parse.urlencode({"data": json.dumps({"user_id": uid})})
@@ -504,11 +522,16 @@ def _fetch_profile(oa: str, uid: str):
                                      headers=_api_headers(con, access_token(con, oa)))
         with urllib.request.urlopen(req, timeout=15) as r:
             res = json.loads(r.read().decode())
+        _geo_check(res)
         data = res.get("data") or {}
         av = data.get("avatars") or {}
         p = {"name": str(data.get("display_name") or ""), "avatar": str(av.get("120") or data.get("avatar") or ""),
              "at": time.time()}
     except Exception as e:  # noqa: BLE001
+        if geo_blocked():
+            with _lock:
+                _profiles.pop(oa + ":" + uid, None)
+            return
         print(f"[zalo_oa] Không lấy được tên PH: {e}")
         p = {"at": time.time()}
     finally:
@@ -939,13 +962,15 @@ def status(con, days: int = 7, inbox_v: int = -1) -> dict:
         "summary": {"bot": _summary([r for r in allr if r["group"] == "bot"]),
                     "control": _summary([r for r in allr if r["group"] == "control"])},
         "recent": sorted(recs + open_, key=lambda r: -r["start"])[:100],
-        "events": events, "inbox_v": iv,
+        "events": events, "inbox_v": iv, "geo_blocked": geo_blocked(),
         **({} if inbox is None else {"inbox": inbox, "profiles": profiles}),
     }
 
 
 def thread(con, oa: str, uid: str) -> dict:
     """Lịch sử chat 1 PH lấy thẳng từ Zalo (tối đa 50 tin gần nhất, gồm cả tin trước lúc server khởi động)."""
+    if geo_blocked():
+        raise ZaloError(GEO_MSG)
     out, prof = [], {}
     for offset in range(0, 50, 10):
         q = urllib.parse.urlencode({"data": json.dumps({"user_id": uid, "offset": offset, "count": 10})})
@@ -953,6 +978,7 @@ def thread(con, oa: str, uid: str) -> dict:
                                      headers=_api_headers(con, access_token(con, oa)))
         with urllib.request.urlopen(req, timeout=15) as r:
             res = json.loads(r.read().decode())
+        _geo_check(res)
         if res.get("error"):
             raise ZaloError(f"Zalo lỗi {res.get('error')}: {res.get('message')}")
         msgs = res.get("data") or []
