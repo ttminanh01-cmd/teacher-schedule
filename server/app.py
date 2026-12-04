@@ -17,7 +17,7 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import autoschedule, crm_videos, db, docs, handbook, ican, milo, milo_mail, notify, presence, sheet_sync, yt_videos, zalo_oa
+from . import autoschedule, crm_videos, db, docs, handbook, ican, ican_admin, milo, milo_mail, notify, presence, sheet_sync, yt_videos, zalo_oa, zenify
 from .db import dumps, now_str, row, rows
 
 STATIC = os.path.join(os.path.dirname(__file__), "..", "static")
@@ -125,7 +125,7 @@ def login(body: dict = Body(...), con=Depends(get_con)):
     exp = (datetime.now() + timedelta(days=14)).strftime("%Y-%m-%d %H:%M:%S")
     con.execute("INSERT INTO sessions(token, user_id, expires) VALUES (?,?,?)", (token, u["id"], exp))
     log(con, u, "Đăng nhập")
-    return {"token": token, "user": public_user(u)}
+    return {"token": token, "user": {**public_user(u), "icl": icl_ok(con, u)}}
 
 
 @app.post("/api/logout")
@@ -155,7 +155,7 @@ def admin_online(u=Depends(admin_user)):
 
 @app.get("/api/me")
 def me(u=Depends(current_user), con=Depends(get_con)):
-    out = public_user(u)
+    out = {**public_user(u), "icl": icl_ok(con, u)}
     if u["view_by"]:
         v = con.execute("SELECT name FROM users WHERE id=?", (u["view_by"],)).fetchone()
         out.update(view_as=v[0] if v else "Quản trị", must_change_pw=0)
@@ -2284,6 +2284,100 @@ def crm_sources(con) -> list:
         return json.loads(db.get_setting(con, "crm_videos", "[]")) or []
     except ValueError:
         return []
+
+
+# ---- Tra cứu Admin ICL (chỉ đọc; tài khoản ở env ICAN_ADMIN_USER/PASS) ----
+# Quyền: role admin luôn được; tài khoản khác phải được admin cấp (settings "icl_access" = JSON danh sách user id).
+def icl_ids(con) -> set:
+    try:
+        return {int(x) for x in json.loads(db.get_setting(con, "icl_access", "[]"))}
+    except (ValueError, TypeError):
+        return set()
+
+
+def icl_ok(con, u) -> bool:
+    return u["role"] == "admin" or u["id"] in icl_ids(con)
+
+
+def icl_user(u=Depends(current_user), con=Depends(get_con)):
+    if not icl_ok(con, u):
+        err("Tài khoản chưa được cấp quyền Tra cứu Admin ICL", 403)
+    return u
+
+
+@app.get("/api/admin/icl-access")
+def icl_access_list(u=Depends(admin_user), con=Depends(get_con)):
+    if u["role"] != "admin":
+        err("Chỉ admin cấp quyền được", 403)
+    ids = icl_ids(con)
+    rows = con.execute("""SELECT u.id, u.username, u.name, u.role, u.active, t.name AS team FROM users u
+                          LEFT JOIN teams t ON t.id=u.team_id WHERE u.role != 'admin' ORDER BY u.active DESC, u.name""").fetchall()
+    return [{"id": r[0], "username": r[1], "name": r[2], "role": r[3], "active": bool(r[4]), "team": r[5] or "", "granted": r[0] in ids}
+            for r in rows]
+
+
+@app.put("/api/admin/icl-access")
+def icl_access_save(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con)):
+    if u["role"] != "admin":
+        err("Chỉ admin cấp quyền được", 403)
+    ids = sorted({int(x) for x in body.get("ids") or [] if str(x).isdigit()})
+    valid = {r[0] for r in con.execute("SELECT id FROM users")}
+    ids = [i for i in ids if i in valid]
+    db.set_setting(con, "icl_access", json.dumps(ids))
+    log(con, u, f"Cấp quyền Tra cứu Admin ICL cho {len(ids)} tài khoản")
+    return {"ok": True, "count": len(ids)}
+
+
+@app.get("/api/ican/search")
+def ican_search(q: str = "", u=Depends(icl_user), con=Depends(get_con)):
+    if not ican_admin.configured():
+        err("Chưa cấu hình tài khoản Admin ICL trên server", 503)
+    try:
+        res = ican_admin.lookup(q)
+    except ican_admin.IcanError as e:
+        err(str(e), 502)
+    log(con, u, f"Tra cứu HV (Admin ICL): {q.strip()[:60]}")
+    return res
+
+
+@app.get("/api/ican/student/{uid}")
+def ican_student(uid: int, u=Depends(icl_user)):
+    if not ican_admin.configured():
+        err("Chưa cấu hình tài khoản Admin ICL trên server", 503)
+    try:
+        return ican_admin.student(uid)
+    except ican_admin.IcanError as e:
+        err(str(e), 502)
+
+
+@app.get("/api/ican/teachers")
+def ican_teachers(q: str = "", u=Depends(icl_user), con=Depends(get_con)):
+    if not ican_admin.configured(): err("Chưa cấu hình tài khoản Admin ICL trên server", 503)
+    try: res = ican_admin.teacher_search(q)
+    except ican_admin.IcanError as e: err(str(e), 502)
+    log(con, u, f"Tra cứu GV (Admin ICL): {q.strip()[:60]}")
+    return res
+
+
+@app.get("/api/ican/teacher/{tid}")
+def ican_teacher(tid: int, u=Depends(icl_user)):
+    if not ican_admin.configured(): err("Chưa cấu hình tài khoản Admin ICL trên server", 503)
+    try: return ican_admin.teacher(tid)
+    except ican_admin.IcanError as e: err(str(e), 502)
+
+
+@app.get("/api/ican/zns")
+def ican_zns(uid: int, day: str, u=Depends(icl_user)):
+    """ZNS Zenify gửi tới SĐT của HV trong ngày `day` (ngày GV tạo đơn nghỉ). SĐT lấy từ hồ sơ ICL, không nhận từ client."""
+    if not zenify.configured():
+        err("Chưa cấu hình tài khoản Zenify trên server", 503)
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day or ""):
+        err("Ngày không hợp lệ")
+    try:
+        phone = ican_admin.student(uid)["profile"]["phone"]
+        return {"phone": zenify.phone84(phone), "day": day, "items": zenify.zns_sent(phone, day)}
+    except (ican_admin.IcanError, zenify.ZenifyError) as e:
+        err(str(e), 502)
 
 
 @app.get("/api/crm-videos")

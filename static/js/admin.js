@@ -1809,6 +1809,65 @@ async function aPIP(v) {
 }
 
 /* sub admin: xem Document đúng như CTV thấy — nhúng trang Document của CTV (ẩn menu bên đó) */
+/* Tra cứu Admin ICL: admin có thêm tab "Cấp quyền" — chọn tài khoản nào được dùng (đang thử nghiệm, chưa mở cho tất cả) */
+async function aICL(v) {
+  if (App.user.role !== 'admin') return aDocsAsCTV(v, 'hv');
+  let t = store.get('icl_admin_tab') === 'perm' ? 'perm' : 'look';
+  v.innerHTML = pageHead('Tra cứu Admin ICL', 'Tra cứu HV / GV trực tiếp từ Admin ICL. Chỉ admin và các tài khoản được cấp quyền mới thấy mục này.') + `
+    <div class="doc-tabs" id="icl-at"><button data-t="look">Tra cứu</button><button data-t="perm">Cấp quyền</button></div><div id="icl-ab"></div>`;
+  const body = $('#icl-ab', v);
+  const show = () => {
+    $$('#icl-at [data-t]', v).forEach(b => b.classList.toggle('active', b.dataset.t === t));
+    v.classList.remove('content-embed');
+    if (t === 'look') {
+      store.set('ctv_token_ctv', store.get(TOKEN_KEY));
+      body.innerHTML = `<iframe class="embed-ctv icl-embed" src="/ctv?embed=1#hv" title="Tra cứu Admin ICL"></iframe>`;
+    } else perm();
+  };
+  const perm = async () => {
+    body.innerHTML = `<div class="card">${loading(4)}</div>`;
+    let list;
+    try { list = await api('/admin/icl-access'); } catch (e) { body.innerHTML = `<div class="card">${emptyState(e.message)}</div>`; return; }
+    const sel = new Set(list.filter(r => r.granted).map(r => r.id));
+    let q = '', onlyOn = false;
+    body.innerHTML = `<div class="card card-pad">
+      <div class="icl-perm-h"><div class="search" style="flex:1">${icon('search')}<input class="input full" id="ip-q" placeholder="Tìm tên, tên đăng nhập, team…" autocomplete="off"></div>
+        <label class="small"><input type="checkbox" id="ip-on"> Chỉ hiện người đã cấp</label>
+        <span class="small muted" id="ip-n"></span><button class="btn btn-primary" id="ip-save">${icon('check')} Lưu quyền</button></div>
+      <p class="small muted" style="margin:8px 0 12px">Tài khoản <b>admin</b> luôn có quyền. Người được cấp sẽ thấy mục <b>Tra cứu Admin ICL</b> ở trang CTV (sub admin thấy cả ở trang Quản trị) sau khi tải lại trang.</p>
+      <div id="ip-list"></div></div>`;
+    const fold = x => String(x || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/gi, 'd').toLowerCase();
+    const paint = () => {
+      const ws = fold(q).split(/\s+/).filter(Boolean);
+      const rows = list.filter(r => (!onlyOn || sel.has(r.id)) && ws.every(w => fold(`${r.name} ${r.username} ${r.team} ${r.role}`).includes(w)));
+      $('#ip-n', body).textContent = `Đã chọn ${sel.size} tài khoản`;
+      dataTable($('#ip-list', body), rows, [
+        { label: '<input type="checkbox" id="ip-all" title="Chọn tất cả đang hiện">', render: r => `<input type="checkbox" data-id="${r.id}" ${sel.has(r.id) ? 'checked' : ''}>` },
+        { label: 'Tài khoản', render: r => `<b>${esc(r.name)}</b><div class="small muted">${esc(r.username)}</div>` },
+        { label: 'Vai trò', render: r => r.role === 'subadmin' ? '<span class="badge blue">Sub admin</span>' : '<span class="badge">CTV</span>' },
+        { label: 'Team', render: r => esc(r.team || '—') },
+        { label: 'Trạng thái', render: r => r.active ? '<span class="badge green">Đang hoạt động</span>' : '<span class="badge">Đã khoá</span>' },
+      ], { pageSize: 50, empty: 'Không có tài khoản nào' });
+      const all = $('#ip-all', body);
+      if (all) {
+        all.checked = rows.length && rows.every(r => sel.has(r.id));
+        all.onchange = () => { rows.forEach(r => all.checked ? sel.add(r.id) : sel.delete(r.id)); paint(); };
+      }
+    };
+    $('#ip-list', body).onchange = e => { const c = e.target.closest('[data-id]'); if (!c) return; c.checked ? sel.add(+c.dataset.id) : sel.delete(+c.dataset.id); $('#ip-n', body).textContent = `Đã chọn ${sel.size} tài khoản`; };
+    $('#ip-q', body).oninput = e => { q = e.target.value; paint(); };
+    $('#ip-on', body).onchange = e => { onlyOn = e.target.checked; paint(); };
+    $('#ip-save', body).onclick = e => run(e.currentTarget, async () => {
+      const r = await api('/admin/icl-access', { method: 'PUT', body: { ids: [...sel] } });
+      list.forEach(x => { x.granted = sel.has(x.id); });
+      toast(`Đã lưu: ${r.count} tài khoản được Tra cứu Admin ICL`);
+    });
+    paint();
+  };
+  $('#icl-at', v).onclick = e => { const b = e.target.closest('[data-t]'); if (!b || b.dataset.t === t) return; t = b.dataset.t; store.set('icl_admin_tab', t); show(); };
+  show();
+}
+
 function aDocsAsCTV(v, page = 'docs') {
   store.set('ctv_token_ctv', store.get(TOKEN_KEY));   // dùng chung phiên như nút "Xem trang CTV"
   v.innerHTML = `<iframe class="embed-ctv" src="/ctv?embed=1#${page}" title="${page}"></iframe>`;
@@ -2271,6 +2330,7 @@ App.start({
     { group: 'Hệ thống', items: [
       { id: 'users', roles: ['subadmin'], label: 'Nhân sự', icon: 'users', render: aUsers },
       { id: 'catalog', roles: ['subadmin'], label: 'Danh mục', icon: 'grid', render: aCatalog },
+      { id: 'hv', roles: ['subadmin'], show: u => u.icl, label: 'Tra cứu Admin ICL', icon: 'search', render: aICL },
       { id: 'handbook', only: ['subadmin'], label: 'Cẩm nang', icon: 'book', render: v => aDocsAsCTV(v, 'handbook') },
       { id: 'crm', only: ['subadmin'], label: 'Thao tác ở CRM', icon: 'video', render: v => aDocsAsCTV(v, 'crm') },
       { id: 'docs', roles: ['subadmin'], label: 'Document', icon: 'file', render: v => App.user.role === 'subadmin' ? aDocsAsCTV(v) : aDocs(v) },
