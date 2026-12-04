@@ -169,7 +169,16 @@ def lookup(q: str) -> list:
     q = normalize_query(q)
     if len(q) < 3:
         raise IcanError("Nhập ít nhất 3 ký tự (mã HV, email, ID hoặc SĐT).")
-    users = (search_users(q, per_page=20) or {}).get("users") or []
+    if q.isdigit() and len(q) == 9:
+        # SĐT: ICL lưu lẫn 2 kiểu (9 số cuối / có số 0 đầu) → tìm cả 2 rồi gộp, bỏ trùng
+        users, seen = [], set()
+        for kw in (q, "0" + q):
+            for u in (search_users(kw, per_page=20) or {}).get("users") or []:
+                if u.get("user_id") not in seen:
+                    seen.add(u.get("user_id"))
+                    users.append(u)
+    else:
+        users = (search_users(q, per_page=20) or {}).get("users") or []
     return [{
         "user_id": u.get("user_id"), "username": u.get("user_username") or "", "name": _name(u),
         "email": u.get("user_email") or "", "source": u.get("user_source") or "",
@@ -768,6 +777,371 @@ def teacher(tid: int) -> dict:
            "fetched_at": time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + VN))}
     _tcache[tid] = (time.time(), res)
     return res
+
+
+def _join(x: dict, who: str) -> str:
+    """Giờ GV/HV vào lớp buổi 1-1 (Admin ICL ghi lại từ lớp học online), giờ VN 'YYYY-MM-DD HH:MM:SS'.
+    Bản ghi cũ đôi khi là ngày khác → chỉ nhận nếu nằm trong khoảng [bắt đầu − 60', kết thúc]."""
+    raw = x.get(f"ordles_{who}_starttime")
+    if not raw:
+        return ""
+    try:
+        t = calendar.timegm(time.strptime(raw.replace("T", " ")[:19], "%Y-%m-%d %H:%M:%S"))
+        a = calendar.timegm(time.strptime(x["ordles_lesson_starttime"][:19], "%Y-%m-%d %H:%M:%S"))
+        b = calendar.timegm(time.strptime(x["ordles_lesson_endtime"][:19], "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, KeyError, TypeError):
+        return ""
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t + VN)) if a - 3600 <= t <= b else ""
+
+
+_schcache: dict = {}
+
+
+def teacher_schedule(tid: int, days: int = 7, off: int = 0) -> dict:
+    """Ca dạy của GV từ hôm nay → +days ngày: buổi 1-1 (kèm tên HV, môn) + buổi lớp 1-N (kèm HV trong buổi).
+    Dùng để đối chiếu với trang Giám sát lớp học trên ClassIn."""
+    hit = _schcache.get((tid, days, off))
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    now = _now_vn()
+    lo = _add_days(now[:10], off)
+    hi = _add_days(lo, days)
+    inwin = lambda t: t and lo <= t[:10] <= hi
+
+    def one_one():
+        rows = []
+        for page in range(1, 5):
+            d = lessons({"teacher_id": tid, "status": 2, "page": page, "per_page": 100}) or {}
+            rows += d.get("lessons") or []
+            if page * 100 >= (d.get("total") or 0):
+                break
+        # buổi đã kết thúc trong hôm nay chuyển "Hoàn thành" → lấy trang cuối của danh sách hoàn thành
+        d = lessons({"teacher_id": tid, "status": 3, "page": 1, "per_page": 1}) or {}
+        tot = d.get("total") or 0
+        if tot:
+            last = max(1, -(-tot // 50))
+            for pg in {last, max(1, last - 1)}:
+                rows += (lessons({"teacher_id": tid, "status": 3, "page": pg, "per_page": 50}) or {}).get("lessons") or []
+        seen, out = set(), []
+        for x in rows:
+            st = vn_time(x.get("ordles_lesson_starttime"))
+            if x.get("ordles_id") in seen or not inwin(st):
+                continue
+            seen.add(x.get("ordles_id"))
+            out.append(x)
+        return out
+
+    def one_n():
+        d = group_classes({"teacher_id": tid, "page": 1, "per_page": 50}) or {}
+        out = []
+        for g in d.get("groupClasses") or []:
+            if g.get("grpcls_status") not in (0, 1):
+                continue
+            for c in g.get("children") or []:
+                st = vn_time(c.get("grpcls_start_datetime"))
+                if inwin(st) and c.get("grpcls_status") in (0, 1, 2):
+                    out.append((g, c))
+        return out
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f1, f2 = ex.submit(one_one), ex.submit(one_n)
+        L, G = f1.result(), f2.result()
+
+    uids = sorted({x.get("order_user_id") for x in L if x.get("order_user_id")})
+
+    def stu(uid):
+        try:
+            return uid, student_detail(uid) or {}
+        except IcanError:
+            return uid, {}
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        info = dict(ex.map(stu, uids))
+    sess = []
+    for x in L:
+        u = info.get(x.get("order_user_id")) or {}
+        subj = next((", ".join(s.get("name") for s in o.get("subjects") or [] if s.get("name"))
+                     for o in u.get("orders") or [] if o.get("orderID") == x.get("ordles_order_id")), "")
+        st = x.get("ordles_status")
+        sess.append({
+            "kind": "1-1", "id": x.get("ordles_id"), "title": subj or "Buổi 1-1", "sub": "",
+            "start": vn_time(x.get("ordles_lesson_starttime")), "end": vn_time(x.get("ordles_lesson_endtime")),
+            "status_text": LESSON_STATUS.get(st, str(st)), "trial": x.get("ordles_type") == 1,
+            "t_in": _join(x, "teacher"), "s_in": _join(x, "student"),
+            "students": [{"user_id": x.get("order_user_id"), "name": u.get("userFullName") or "", "username": u.get("username") or ""}],
+        })
+    for g, c in G:
+        st = c.get("grpcls_status")
+        sess.append({
+            "kind": "1-N", "id": c.get("grpcls_id"), "class_id": g.get("grpcls_id"), "title": g.get("grpcls_title") or "",
+            "sub": c.get("grpcls_title") or "", "start": vn_time(c.get("grpcls_start_datetime")), "end": vn_time(c.get("grpcls_end_datetime")),
+            "status_text": GROUP_STATUS.get(st, str(st)), "trial": False,
+            "students": [{"user_id": s.get("user_id"), "name": _uname(s), "username": s.get("user_username") or ""} for s in c.get("joined_students") or []],
+        })
+    sess.sort(key=lambda x: x["start"])
+    res = {"sessions": sess, "now": now, "from": lo, "to": hi}
+    _schcache[(tid, days, off)] = (time.time(), res)
+    return res
+
+
+# ---- "Check monitor": danh sách ca học trong ngày giống trang Zoom monitor của Admin ICL (Zoom + ClassIn) -----------
+# Nguồn: notification.icanwork.vn/api/v1/meetings (meet_metool_id 11 = Zoom, 14 = ClassIn; record_type 1 = buổi 1-1, 2 = buổi lớp 1-N).
+# Zoom có giờ GV/HV vào – ra và trạng thái online. ClassIn không có → buổi 1-1 lấy giờ vào lớp từ bản ghi buổi học (ordles_*_starttime).
+# Tên lớp trên ClassIn = "1-<meet_record_id>" → dán vào ô "Tên lớp" ở trang Giám sát lớp học ClassIn là ra đúng buổi.
+MEET_API = "https://notification.icanwork.vn/api/v1/meetings"
+TOOL = {11: "Zoom", 14: "ClassIn"}
+_mcache: dict = {}
+_lcache: dict = {}
+
+
+def _fold(t: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFD", (t or "").lower().replace("đ", "d"))
+    return " ".join("".join(c for c in t if unicodedata.category(c) != "Mn").split())
+
+
+def _vn_sec(s: str | None) -> str:
+    if not s:
+        return ""
+    try:
+        t = time.strptime(s.replace("T", " ").replace("Z", "")[:19], "%Y-%m-%d %H:%M:%S")
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(calendar.timegm(t) + VN))
+    except ValueError:
+        return ""
+
+
+def _meet_get(url: str):
+    st, j = _http("GET", url, token=_token())
+    if st in (401, 403):
+        st, j = _http("GET", url, token=_token(force=True))
+    if st != 200 or not isinstance(j, dict):
+        raise IcanError(f"Không lấy được danh sách ca học (lỗi {st})")
+    return j
+
+
+def meetings_day(day: str) -> list:
+    """Hôm nay: Live Meetings (Zoom + ClassIn). Ngày đã qua: Past Meetings (chỉ có Zoom). Ngày tới: không có → []."""
+    today = _now_vn()[:10]
+    if day > today:
+        return []
+    hit = _mcache.get(day)
+    if hit and time.time() - hit[0] < (45 if day == today else 600):
+        return hit[1]
+    if day == today:
+        a = _utc(day + " 00:00")
+        b = _utc(_add_days(day, 1) + " 00:00")
+        j = _meet_get(MEET_API + "?" + urllib.parse.urlencode({"from_date": a, "to_date": b, "is_page": 0}))
+    else:
+        j = _meet_get(MEET_API + "/histories?" + urllib.parse.urlencode({"date": day, "is_page": 0}))
+    rows = []
+    for m in j.get("data") or []:
+        h = m.get("host") or {}
+        start = vn_time(m.get("meet_started_at"))
+        if start[:10] != day:
+            continue
+        tool = TOOL.get(m.get("meet_metool_id"), str(m.get("meet_metool_id")))
+        stu = [{
+            "user_id": x.get("zeusUserID"), "username": x.get("user_username") or "",
+            "name": " ".join(v for v in (x.get("user_last_name"), x.get("user_first_name")) if v).strip(),
+            "join": _vn_sec(x.get("joinAt")), "left": _vn_sec(x.get("leftAt")), "online": x.get("status") == "online",
+        } for x in m.get("students") or []]
+        rows.append({
+            "id": m.get("meet_id"), "tool": tool, "kind": "1-1" if m.get("meet_record_type") == 1 else "1-N",
+            "record_id": m.get("meet_record_id"), "title": m.get("meet_title") or "",
+            "start": start, "end": vn_time(m.get("meet_expired_at")), "status": m.get("meet_status") or "",
+            "classin_code": f"1-{m.get('meet_record_id')}" if tool == "ClassIn" else "",
+            "host": {"user_id": h.get("userId") or m.get("meet_user_id"), "name": (h.get("userName") or "").strip(),
+                     "join": _vn_sec(h.get("joinAt")), "left": _vn_sec(h.get("leftAt")), "online": h.get("status") == "online"},
+            "students": stu,
+            "_f": [_fold(f) for f in [m.get("meet_title") or "", h.get("userName") or "", f"1-{m.get('meet_record_id')}"]
+                   + [f"{x['name']} {x['username']}" for x in stu]],
+        })
+    for r in rows:
+        r["_s"] = " | ".join(r["_f"])
+    rows.sort(key=lambda x: (x["start"], x["title"]))
+    _mcache[day] = (time.time(), rows)
+    return rows
+
+
+def _lesson_join(lid: int) -> tuple[str, str, str]:
+    """(giờ GV vào, giờ HV vào, trạng thái buổi) của buổi 1-1."""
+    hit = _lcache.get(lid)
+    if hit and time.time() - hit[0] < (3600 if hit[1][0] and hit[1][1] else 45):
+        return hit[1]
+    try:
+        x = ((lessons({"id": lid, "page": 1, "per_page": 1}) or {}).get("lessons") or [None])[0]
+    except IcanError:
+        x = None
+    res = ((_join(x, "teacher"), _join(x, "student"), LESSON_STATUS.get(x.get("ordles_status"), ""))
+           if x and x.get("ordles_id") == lid else ("", "", ""))
+    _lcache[lid] = (time.time(), res)
+    return res
+
+
+_tname_cache: dict = {}
+
+
+def _tname(tid) -> str:
+    if not tid:
+        return ""
+    if tid not in _tname_cache:
+        try:
+            rows = get("/admin/teacher-overview/teachers", {"search": str(tid), "page": 1, "per_page": 20}, base=CORE) or []
+            _tname_cache[tid] = next((_teacher_row(x)["name"] for x in rows if x.get("teacher_id") == tid), "")
+        except IcanError:
+            return ""
+    return _tname_cache[tid]
+
+
+def student_name_search(q: str, limit: int = 8) -> list:
+    """Tìm HV theo họ tên / mã / email. ICL chỉ khớp riêng họ hoặc riêng tên → thử nhiều cụm rồi lọc lại theo họ tên (không dấu)."""
+    q = (q or "").strip()
+    w = q.split()
+    if not w:
+        return []
+    fq = _fold(q)
+    cands = [normalize_query(q)] + ([" ".join(w[:-1]), " ".join(w[-2:]), " ".join(w[1:]), w[-1]] if len(w) > 1 else [])
+    seen, out = set(), []
+    for kw in dict.fromkeys(c for c in cands if c):
+        for u in (search_users(kw, 1, 50) or {}).get("users") or []:
+            if u.get("user_id") in seen or u.get("user_is_teacher"):
+                continue
+            seen.add(u.get("user_id"))
+            if kw == normalize_query(q) and (fq in _fold(_name(u)) or fq in _fold(u.get("user_username") or "")
+                                             or fq in _fold(u.get("user_email") or "") or not any(c.isalpha() for c in kw)):
+                out.append(u)
+            elif fq in _fold(_name(u)):
+                out.append(u)
+        if len(out) >= limit:
+            break
+    return out[:limit]
+
+
+_llist: dict = {}
+
+
+def _lessons_all(key: str, val: int, status: int) -> list:
+    """Toàn bộ buổi 1-1 theo GV/HV và trạng thái (API không lọc theo ngày) — tải song song các trang, lưu 2 phút."""
+    ck = (key, val, status)
+    hit = _llist.get(ck)
+    if hit and time.time() - hit[0] < 120:
+        return hit[1]
+    first = lessons({key: val, "status": status, "page": 1, "per_page": 100}) or {}
+    rows = list(first.get("lessons") or [])
+    pages = min(-(-(first.get("total") or 0) // 100), 15)
+    if pages > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            for d in ex.map(lambda pg: lessons({key: val, "status": status, "page": pg, "per_page": 100}) or {}, range(2, pages + 1)):
+                rows += d.get("lessons") or []
+    _llist[ck] = (time.time(), rows)
+    return rows
+
+
+def _icl_day(key: str, val: int, day: str, me: dict | None = None) -> list:
+    """Ca của 1 GV (key=teacher_id) hoặc 1 HV (key=student_id) trong ngày, dựng từ dữ liệu buổi học ICL, cùng dạng với Live Meetings."""
+    out = []
+    names = {}
+    for st in (2, 3, 4):
+        for x in _lessons_all(key, val, st):
+            t0 = vn_time(x.get("ordles_lesson_starttime"))
+            if t0[:10] != day:
+                continue
+            uid = x.get("order_user_id")
+            if uid not in names:
+                try:
+                    dd = student_detail(uid) or {}
+                except IcanError:
+                    dd = {}
+                names[uid] = dd
+            u = names[uid]
+            subj = next((", ".join(s.get("name") for s in o.get("subjects") or [] if s.get("name"))
+                         for o in u.get("orders") or [] if o.get("orderID") == x.get("ordles_order_id")), "")
+            tid = x.get("ordles_teacher_id")
+            tn = next((t.get("name") for o in u.get("orders") or [] for t in o.get("teachers") or [] if t.get("id") == tid), "") or _tname(tid)
+            out.append({
+                "id": f"l{x.get('ordles_id')}", "tool": "ClassIn", "kind": "1-1", "record_id": x.get("ordles_id"),
+                "title": subj or "Buổi 1-1", "start": t0, "end": vn_time(x.get("ordles_lesson_endtime")), "status": "",
+                "lesson_status": LESSON_STATUS.get(x.get("ordles_status"), "") if x.get("ordles_status") in (1, 4) else "",
+                "classin_code": f"1-{x.get('ordles_id')}",
+                "host": {"user_id": tid, "name": tn, "join": _join(x, "teacher"), "left": "", "online": False},
+                "students": [{"user_id": uid, "username": u.get("username") or "", "name": u.get("userFullName") or "",
+                              "join": _join(x, "student"), "left": "", "online": False}],
+            })
+    for g in (group_classes({key: val, "page": 1, "per_page": 50}) or {}).get("groupClasses") or []:
+        if g.get("grpcls_status") not in (0, 1, 2):
+            continue
+        tool = TOOL.get(g.get("grpcls_metool_id"), "ClassIn" if g.get("grpcls_metool_id") in (None, 0) else str(g.get("grpcls_metool_id")))
+        for c in g.get("children") or []:
+            t0 = vn_time(c.get("grpcls_start_datetime"))
+            if t0[:10] != day or c.get("grpcls_status") not in (0, 1, 2):
+                continue
+            if key == "student_id" and not any(s.get("user_id") == val for s in c.get("joined_students") or []):
+                continue
+            tid = g.get("grpcls_teacher_id")
+            out.append({
+                "id": f"g{c.get('grpcls_id')}", "tool": tool, "kind": "1-N", "record_id": c.get("grpcls_id"),
+                "title": c.get("grpcls_title") or g.get("grpcls_title") or "", "start": t0, "end": vn_time(c.get("grpcls_end_datetime")),
+                "status": "", "lesson_status": "Chờ GV" if c.get("grpcls_status") == 0 else "",
+                "classin_code": f"1-{c.get('grpcls_id')}" if tool == "ClassIn" else "",
+                "host": {"user_id": tid, "name": (me or {}).get("name") if key == "teacher_id" else _tname(tid), "join": "", "left": "", "online": False},
+                "students": [{"user_id": s.get("user_id"), "username": s.get("user_username") or "", "name": _uname(s),
+                              "join": "", "left": "", "online": False} for s in c.get("joined_students") or []],
+            })
+    return out
+
+
+def monitor(q: str, day: str = "") -> dict:
+    """Ca học theo ngày (Zoom + ClassIn). Hôm nay: Live Meetings, lọc theo chữ (mã lớp, tên buổi, GV, HV, mã lớp ClassIn 1-…).
+    Ngày khác: Zoom ngày đã qua lấy từ Past Meetings; ClassIn (và mọi ca ngày tới) dựng từ lịch GV / HV trên ICL → cần gõ tên."""
+    now = _now_vn()
+    today = now[:10]
+    day = day or today
+    q = (q or "").strip()
+    rows = meetings_day(day)
+    fq = _fold(q)
+    if q:
+        # khớp nguyên cụm; không có thì khớp đủ các chữ trong CÙNG một ô (tên buổi / GV / 1 HV) để tránh ghép lung tung
+        hits = [r for r in rows if fq in r["_s"]] or [r for r in rows if any(all(w in f for w in fq.split()) for f in r["_f"])]
+    elif day == today:
+        soon = time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + VN + 1800))
+        hits = [r for r in rows if r["start"] <= soon and now < (r["end"] or r["start"])]
+    else:
+        raise IcanError("Xem ngày khác hôm nay: gõ tên GV, mã TC, tên hoặc mã HV để tìm.")
+    note = ""
+    if q and len(q) >= 2 and (day != today or not hits):
+        # ngày khác hôm nay (ClassIn / ngày tới) hoặc tìm theo mã TC, email… → lấy lịch của GV / HV khớp trên ICL
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            ft, fs = ex.submit(teacher_search, q), ex.submit(student_name_search, q)
+            T, S = ft.result()[:4], fs.result()[:6]
+        jobs = [("teacher_id", t["teacher_id"], {"name": t["name"]}) for t in T] + [("student_id", u.get("user_id"), None) for u in S]
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            extra = [r for lst in ex.map(lambda jb: _icl_day(jb[0], jb[1], day, jb[2]), jobs) for r in lst]
+        have = {(r["kind"], r["record_id"]) for r in hits}
+        for r in extra:
+            if day < today and r["tool"] == "Zoom":
+                continue                      # Zoom ngày đã qua đã có trong Past Meetings (kèm giờ vào/ra)
+            if (r["kind"], r["record_id"]) in have:
+                continue
+            have.add((r["kind"], r["record_id"]))
+            hits.append(r)
+        if not T and not S and not hits:
+            note = "Không tìm thấy GV / HV nào khớp."
+        hits.sort(key=lambda r: (r["start"], r["title"]))
+    total = len(hits)
+    hits = [{k: v for k, v in r.items() if k not in ("_s", "_f")} for r in hits[:150]]
+    if day == today:
+        need = [r for r in hits if r["tool"] == "ClassIn" and r["kind"] == "1-1" and r["start"] <= now and not r["host"]["join"]][:60]
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for r, (t_in, s_in, st) in zip(need, ex.map(lambda r: _lesson_join(r["record_id"]), need)):
+                r["host"] = {**r["host"], "join": t_in}
+                r["lesson_status"] = st if st in ("Đã huỷ", "Chưa lên lịch") else r.get("lesson_status", "")
+                if r["students"]:
+                    r["students"] = [{**r["students"][0], "join": s_in}] + r["students"][1:]
+    return {"sessions": hits, "total": total, "all": len(rows), "day": day, "now": now, "q": q, "note": note,
+            "live_list": day == today}
 
 
 def shape(o, d=0):

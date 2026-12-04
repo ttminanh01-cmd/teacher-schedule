@@ -2366,6 +2366,24 @@ def ican_teacher(tid: int, u=Depends(icl_user)):
     except ican_admin.IcanError as e: err(str(e), 502)
 
 
+@app.get("/api/ican/teacher/{tid}/schedule")
+def ican_teacher_schedule(tid: int, u=Depends(icl_user)):
+    if not ican_admin.configured(): err("Chưa cấu hình tài khoản Admin ICL trên server", 503)
+    try: return ican_admin.teacher_schedule(tid)
+    except ican_admin.IcanError as e: err(str(e), 502)
+
+
+@app.get("/api/ican/monitor")
+def ican_monitor(q: str = "", day: str = "", u=Depends(icl_user), con=Depends(get_con)):
+    if not ican_admin.configured(): err("Chưa cấu hình tài khoản Admin ICL trên server", 503)
+    import re as _re
+    if day and not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", day): err("Ngày không hợp lệ", 400)
+    try: res = ican_admin.monitor(q, day)
+    except ican_admin.IcanError as e: err(str(e), 502)
+    log(con, u, f"Check monitor (Admin ICL): {q.strip()[:60]}")
+    return res
+
+
 @app.get("/api/ican/classes")
 def ican_classes(q: str = "", u=Depends(icl_user), con=Depends(get_con)):
     if not ican_admin.configured(): err("Chưa cấu hình tài khoản Admin ICL trên server", 503)
