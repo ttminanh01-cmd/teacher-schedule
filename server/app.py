@@ -2374,11 +2374,11 @@ def ican_teacher_schedule(tid: int, u=Depends(icl_user)):
 
 
 @app.get("/api/ican/monitor")
-def ican_monitor(q: str = "", day: str = "", u=Depends(icl_user), con=Depends(get_con)):
+def ican_monitor(q: str = "", day: str = "", stat: str = "now", tool: str = "all", limit: int = 150, u=Depends(icl_user), con=Depends(get_con)):
     if not ican_admin.configured(): err("Chưa cấu hình tài khoản Admin ICL trên server", 503)
     import re as _re
     if day and not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", day): err("Ngày không hợp lệ", 400)
-    try: res = ican_admin.monitor(q, day)
+    try: res = ican_admin.monitor(q, day, stat, tool, limit)
     except ican_admin.IcanError as e: err(str(e), 502)
     log(con, u, f"Check monitor (Admin ICL): {q.strip()[:60]}")
     return res

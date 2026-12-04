@@ -1912,7 +1912,7 @@ const openClassin = (name, what) => {
   if (!w) toast('Trình duyệt chặn mở tab mới — cho phép popup với trang này', 'error');
 };
 async function pageMonitor(v) {
-  let day = '', fStat = 'all', fTool = 'all', data = null, timer = null, seq = 0;
+  let day = '', fStat = 'now', fTool = 'all', limit = 150, data = null, timer = null, seq = 0;
   const vnToday = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
   const shift = n => { const d = new Date((day || vnToday()) + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
   v.innerHTML = `
@@ -1923,7 +1923,7 @@ async function pageMonitor(v) {
         <button class="btn btn-primary">Tìm</button>
       </form>
       <div class="mon-bar">
-        <div class="seg" id="mon-stat"><button data-s="all" class="active">Tất cả</button><button data-s="live">Đang diễn ra</button><button data-s="nogv">GV chưa vào</button><button data-s="up">Sắp tới</button><button data-s="end">Đã kết thúc</button></div>
+        <div class="seg" id="mon-stat"><button data-s="now" class="active">Đang & sắp diễn ra</button><button data-s="all">Tất cả</button><button data-s="live">Đang diễn ra</button><button data-s="nogv">GV chưa vào</button><button data-s="up">Sắp tới</button><button data-s="end">Đã kết thúc</button></div>
         <div class="seg" id="mon-tool"><button data-t="all" class="active">Zoom + ClassIn</button><button data-t="ClassIn">ClassIn</button><button data-t="Zoom">Zoom</button></div>
         <label class="small mon-auto"><input type="checkbox" id="mon-auto" checked> Tự làm mới 60s</label>
       </div>
@@ -1961,16 +1961,18 @@ async function pageMonitor(v) {
   const paint = () => {
     if (!data) return;
     const now = data.now;
-    let S = data.sessions.filter(x => fTool === 'all' || x.tool === fTool);
-    if (fStat !== 'all') S = S.filter(x => { const st = state(x, now); return fStat === 'nogv' ? tracked(x) && st !== 'up' && st !== 'off' && !x.host.join : st === fStat; });
+    const S = data.sessions;
     const live = data.sessions.filter(x => state(x, now) === 'live').length;
     const nogv = data.sessions.filter(x => tracked(x) && ['live', 'end'].includes(state(x, now)) && !x.host.join).length;
-    out.innerHTML = `<p class="small muted" style="margin:0 0 10px">${dowOf(data.day)} ${fmtDate(data.day)} · ${data.q ? `${data.total} ca khớp "${esc(data.q)}"` : `${data.total} ca đang diễn ra / sắp bắt đầu trong 30'`}${data.all ? ` (danh sách ${data.live_list ? 'Live' : 'Past'} Meetings cả ngày ${data.all} ca)` : ''} · ${live} đang diễn ra${nogv ? ` · <b class="c-red">${nogv} ca GV chưa vào</b>` : ''} · cập nhật ${now.slice(11, 16)}
-      ${data.total > data.sessions.length ? ` · <b>chỉ hiện ${data.sessions.length} ca đầu — gõ cụ thể hơn</b>` : ''}</p>
+    const SL = { now: "đang diễn ra / sắp bắt đầu trong 30'", all: 'cả ngày', live: 'đang diễn ra', nogv: 'GV chưa vào lớp', up: 'sắp tới', end: 'đã kết thúc' }[data.stat] || '';
+    out.innerHTML = `<p class="small muted" style="margin:0 0 10px">${dowOf(data.day)} ${fmtDate(data.day)} · <b>${data.total} ca</b> ${data.q ? `khớp "${esc(data.q)}"` : ''} ${data.q && data.stat === 'now' ? '' : '· ' + SL}${data.all ? ` (danh sách ${data.live_list ? 'Live' : 'Past'} Meetings cả ngày ${data.all} ca)` : ''}${data.stat === 'now' ? ` · ${live} đang diễn ra${nogv ? ` · <b class="c-red">${nogv} ca GV chưa vào</b>` : ''}` : ''} · cập nhật ${now.slice(11, 16)}
+</p>
       ${data.note ? `<p class="small c-red" style="margin:-4px 0 8px">${esc(data.note)}</p>` : ''}
       ${data.live_list ? '' : '<p class="small muted" style="margin:-4px 0 8px">Ngày khác hôm nay: Zoom lấy từ <b>Past Meetings</b> (chỉ ngày đã qua, có giờ vào/ra); ca ClassIn và ca ngày tới lấy theo lịch của GV / HV khớp tên trên Admin ICL.</p>'}
       <p class="small muted" style="margin:-4px 0 12px">Zoom: giờ vào/ra lấy từ Zoom monitor. ClassIn 1-1: giờ vào lớp do Admin ICL ghi lại. ClassIn 1-N (SpeakWell): Admin ICL không ghi giờ vào lớp → bấm <b>Mở ClassIn giám sát</b> → tự chép mã lớp, dán (Ctrl+V) vào ô <b>Tên lớp</b>.</p>
-      ${S.length ? `<div class="mon-grid">${S.map(x => card(x, now)).join('')}</div>` : `<div class="card card-pad">${emptyState(data.q ? 'Không có ca nào khớp' : 'Không có ca nào đang diễn ra')}</div>`}`;
+      ${S.length ? `<div class="mon-grid">${S.map(x => card(x, now)).join('')}</div>` : `<div class="card card-pad">${emptyState('Không có ca nào')}</div>`}
+      ${data.total > S.length ? `<div style="text-align:center;margin:14px 0"><button class="btn" id="mon-more">Xem thêm (đang hiện ${S.length}/${data.total} ca)</button></div>` : ''}`;
+    $('#mon-more', out)?.addEventListener('click', () => { limit += 150; load(true); });
   };
   const load = async (quiet) => {
     const q = $('#mon-q', v).value.trim(), my = ++seq;
@@ -1979,22 +1981,22 @@ async function pageMonitor(v) {
     const isToday = !day || day === vnToday();
     if (!q && !isToday) { out.innerHTML = `<div class="card card-pad">${emptyState('Xem ngày khác hôm nay: gõ tên GV, mã TC, tên hoặc mã HV, mã lớp rồi bấm Tìm')}</div>`; return; }
     if (!quiet && !isToday) out.innerHTML = `<div class="card card-pad">${loading(3)}<p class="small muted" style="margin:8px 0 0">Đang lấy lịch ngày ${fmtDate(day)} của GV / HV "${esc(q)}"…</p></div>`;
-    try { const d = await api('/ican/monitor', { query: { q, day: day || '' } }); if (my === seq) { data = d; paint(); } }
+    try { const d = await api('/ican/monitor', { query: { q, day: day || '', stat: fStat, tool: fTool, limit } }); if (my === seq) { data = d; paint(); } }
     catch (e) { if (my === seq && !quiet) out.innerHTML = `<div class="card card-pad">${emptyState(e.message)}</div>`; }
   };
   const auto = () => { clearInterval(timer); timer = setInterval(() => { if (!document.body.contains(out)) return clearInterval(timer); if ($('#mon-auto', v).checked && (!day || day === vnToday()) && !document.hidden) load(true); }, 60000); };
   out.addEventListener('click', e => {
     const b = e.target.closest('[data-code]'); if (b) return openClassin(b.dataset.code, 'lớp');
   });
-  $('#mon-stat', v).onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; fStat = b.dataset.s; $$('#mon-stat button', v).forEach(x => x.classList.toggle('active', x === b)); paint(); };
-  $('#mon-tool', v).onclick = e => { const b = e.target.closest('[data-t]'); if (!b) return; fTool = b.dataset.t; $$('#mon-tool button', v).forEach(x => x.classList.toggle('active', x === b)); paint(); };
+  $('#mon-stat', v).onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; fStat = b.dataset.s; limit = 150; $$('#mon-stat button', v).forEach(x => x.classList.toggle('active', x === b)); load(); };
+  $('#mon-tool', v).onclick = e => { const b = e.target.closest('[data-t]'); if (!b) return; fTool = b.dataset.t; limit = 150; $$('#mon-tool button', v).forEach(x => x.classList.toggle('active', x === b)); load(); };
   const setDay = d => { day = d === vnToday() ? '' : d; $('#mon-day', v).value = d; load(); };
   $('#mon-day', v).value = vnToday();
   $('#mon-day', v).onchange = e => e.target.value && setDay(e.target.value);
   $('#mon-prev', v).onclick = () => setDay(shift(-1));
   $('#mon-next', v).onclick = () => setDay(shift(1));
   $('#mon-today', v).onclick = () => setDay(vnToday());
-  $('#mon-form', v).onsubmit = e => { e.preventDefault(); load(); };
+  $('#mon-form', v).onsubmit = e => { e.preventDefault(); limit = 150; load(); };
   load(); auto();
 }
 

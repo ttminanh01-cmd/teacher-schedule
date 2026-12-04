@@ -1091,7 +1091,31 @@ def _icl_day(key: str, val: int, day: str, me: dict | None = None) -> list:
     return out
 
 
-def monitor(q: str, day: str = "") -> dict:
+def _mstate(r: dict, now: str) -> str:
+    if r.get("lesson_status") in ("Đã huỷ", "Chưa lên lịch"):
+        return "off"
+    return "up" if now < r["start"] else "live" if now < (r["end"] or r["start"]) else "end"
+
+
+def _tracked(r: dict) -> bool:
+    return r["tool"] == "Zoom" or r["kind"] == "1-1"
+
+
+def _enrich(rows: list, now: str, cap: int = 60):
+    """Buổi ClassIn 1-1 đã bắt đầu: lấy giờ GV/HV vào lớp + trạng thái buổi từ bản ghi buổi học."""
+    need = [r for r in rows if r["tool"] == "ClassIn" and r["kind"] == "1-1" and r["start"] <= now
+            and not r["host"]["join"] and not r.get("_done")][:cap]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for r, (t_in, s_in, st) in zip(need, ex.map(lambda r: _lesson_join(r["record_id"]), need)):
+            r["_done"] = True
+            r["host"] = {**r["host"], "join": t_in}
+            r["lesson_status"] = st if st in ("Đã huỷ", "Chưa lên lịch") else r.get("lesson_status", "")
+            if r["students"]:
+                r["students"] = [{**r["students"][0], "join": s_in}] + r["students"][1:]
+
+
+def monitor(q: str, day: str = "", stat: str = "now", tool: str = "all", limit: int = 150) -> dict:
     """Ca học theo ngày (Zoom + ClassIn). Hôm nay: Live Meetings, lọc theo chữ (mã lớp, tên buổi, GV, HV, mã lớp ClassIn 1-…).
     Ngày khác: Zoom ngày đã qua lấy từ Past Meetings; ClassIn (và mọi ca ngày tới) dựng từ lịch GV / HV trên ICL → cần gõ tên."""
     now = _now_vn()
@@ -1104,8 +1128,7 @@ def monitor(q: str, day: str = "") -> dict:
         # khớp nguyên cụm; không có thì khớp đủ các chữ trong CÙNG một ô (tên buổi / GV / 1 HV) để tránh ghép lung tung
         hits = [r for r in rows if fq in r["_s"]] or [r for r in rows if any(all(w in f for w in fq.split()) for f in r["_f"])]
     elif day == today:
-        soon = time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + VN + 1800))
-        hits = [r for r in rows if r["start"] <= soon and now < (r["end"] or r["start"])]
+        hits = [dict(r) for r in rows]
     else:
         raise IcanError("Xem ngày khác hôm nay: gõ tên GV, mã TC, tên hoặc mã HV để tìm.")
     note = ""
@@ -1129,19 +1152,29 @@ def monitor(q: str, day: str = "") -> dict:
         if not T and not S and not hits:
             note = "Không tìm thấy GV / HV nào khớp."
         hits.sort(key=lambda r: (r["start"], r["title"]))
+    hits = [dict(r) for r in hits]
+    if tool in ("Zoom", "ClassIn"):
+        hits = [r for r in hits if r["tool"] == tool]
+    counts = {}
+    if stat == "now":                       # mặc định: đang diễn ra + sắp bắt đầu trong 30'
+        soon = time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + VN + 1800))
+        hits = [r for r in hits if r["start"] <= soon and now < (r["end"] or r["start"])] if day == today else hits
+    elif stat == "nogv":
+        cand = [r for r in hits if _tracked(r) and r["start"] <= now and not r["host"]["join"]]
+        cand.sort(key=lambda r: r["start"], reverse=True)            # ca gần nhất trước
+        _enrich(cand, now, cap=150)
+        hits = [r for r in cand if not r["host"]["join"] and _mstate(r, now) in ("live", "end")]
+        hits.sort(key=lambda r: (r["start"], r["title"]))
+    elif stat in ("live", "up", "end"):
+        hits = [r for r in hits if _mstate(r, now) == stat]
     total = len(hits)
-    hits = [{k: v for k, v in r.items() if k not in ("_s", "_f")} for r in hits[:150]]
+    limit = max(30, min(int(limit or 150), 600))
+    page = hits[:limit]
     if day == today:
-        need = [r for r in hits if r["tool"] == "ClassIn" and r["kind"] == "1-1" and r["start"] <= now and not r["host"]["join"]][:60]
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            for r, (t_in, s_in, st) in zip(need, ex.map(lambda r: _lesson_join(r["record_id"]), need)):
-                r["host"] = {**r["host"], "join": t_in}
-                r["lesson_status"] = st if st in ("Đã huỷ", "Chưa lên lịch") else r.get("lesson_status", "")
-                if r["students"]:
-                    r["students"] = [{**r["students"][0], "join": s_in}] + r["students"][1:]
-    return {"sessions": hits, "total": total, "all": len(rows), "day": day, "now": now, "q": q, "note": note,
-            "live_list": day == today}
+        _enrich(page, now)
+    page = [{k: v for k, v in r.items() if k not in ("_s", "_f", "_done")} for r in page]
+    return {"sessions": page, "total": total, "all": len(rows), "day": day, "now": now, "q": q, "note": note,
+            "live_list": day == today, "stat": stat}
 
 
 def shape(o, d=0):
