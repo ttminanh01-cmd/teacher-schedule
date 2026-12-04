@@ -2366,6 +2366,22 @@ def ican_teacher(tid: int, u=Depends(icl_user)):
     except ican_admin.IcanError as e: err(str(e), 502)
 
 
+@app.get("/api/ican/classes")
+def ican_classes(q: str = "", u=Depends(icl_user), con=Depends(get_con)):
+    if not ican_admin.configured(): err("Chưa cấu hình tài khoản Admin ICL trên server", 503)
+    try: res = ican_admin.class_search(q)
+    except ican_admin.IcanError as e: err(str(e), 502)
+    log(con, u, f"Tra cứu lớp (Admin ICL): {q.strip()[:60]}")
+    return res
+
+
+@app.get("/api/ican/class/{cid}")
+def ican_class(cid: int, u=Depends(icl_user)):
+    if not ican_admin.configured(): err("Chưa cấu hình tài khoản Admin ICL trên server", 503)
+    try: return ican_admin.class_info(cid)
+    except ican_admin.IcanError as e: err(str(e), 502)
+
+
 @app.get("/api/ican/zns")
 def ican_zns(uid: int, day: str, u=Depends(icl_user)):
     """ZNS Zenify gửi tới SĐT của HV trong ngày `day` (ngày GV tạo đơn nghỉ). SĐT lấy từ hồ sơ ICL, không nhận từ client."""

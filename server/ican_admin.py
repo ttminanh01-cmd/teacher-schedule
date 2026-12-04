@@ -383,6 +383,206 @@ def _weekly(sessions: list) -> list:
     return res
 
 
+def _uname(u: dict) -> str:
+    return " ".join(v for v in (u.get("user_last_name"), u.get("user_first_name")) if v).strip() or u.get("user_username") or ""
+
+
+def class_search(q: str) -> list:
+    """Tìm lớp 1-N theo mã lớp (gõ một phần cũng được, VD FD9-1138 hoặc 000096)."""
+    q = (q or "").strip()
+    if not q:
+        return []
+    d = group_classes({"keyword": q, "page": 1, "per_page": 30}) or {}
+    return [{
+        "id": g.get("grpcls_id"), "title": g.get("grpcls_title") or "",
+        "subject": ((g.get("subject") or {}).get("tlang_identifier")) or "",
+        "status_text": GROUP_STATUS.get(g.get("grpcls_status"), str(g.get("grpcls_status"))),
+        "start": vn_time(g.get("grpcls_start_datetime")), "end": vn_time(g.get("grpcls_end_datetime")),
+        "students": g.get("joined_students_count") or 0, "seats": g.get("grpcls_total_seats") or 0,
+        "sessions": g.get("children_count") or 0,
+    } for g in d.get("groupClasses") or []]
+
+
+_ccache: dict = {}
+
+
+def class_info(cid: int) -> dict:
+    """Thông tin lớp 1-N: lịch cố định, từng buổi (GV, trạng thái, sĩ số), HV trong lớp, GV dạy + đơn nghỉ / dừng hợp tác."""
+    hit = _ccache.get(cid)
+    if hit and time.time() - hit[0] < CACHE_TTL:
+        return hit[1]
+    det = (group_class_detail(cid) or {}).get("groupClass")
+    if not det:
+        raise IcanError("Không tìm thấy lớp")
+    subject = ((det.get("subject") or {}).get("tlang_identifier")) or ""
+    tname = {}
+    sessions, joined = [], {}
+    for c in det.get("children") or []:
+        if c.get("grpcls_teacher_id") and c.get("teacher_name"):
+            tname[c["grpcls_teacher_id"]] = c["teacher_name"]
+        st = c.get("grpcls_status")
+        js = c.get("joined_students") or []
+        x = {
+            "kind": "1-N", "id": c.get("grpcls_id"), "class_id": cid, "title": det.get("grpcls_title") or "",
+            "sub": c.get("grpcls_title") or "", "subject": subject,
+            "start": vn_time(c.get("grpcls_start_datetime")), "end": vn_time(c.get("grpcls_end_datetime")),
+            "status": st, "status_text": GROUP_STATUS.get(st, str(st)), "trial": False,
+            "teacher": c.get("teacher_name") or "", "teacher_id": c.get("grpcls_teacher_id"),
+            "joined": len(js), "deleted": bool(c.get("grpcls_deleted_at")),
+            "delete_reason": c.get("grpcls_delete_reason_note") or c.get("grpcls_delete_reason_code") or "",
+        }
+        sessions.append(x)
+        for u in js:
+            j = joined.setdefault(u.get("user_id"), {"total": 0, "done": 0, "upcoming": 0})
+            j["total"] += 1
+            j["done"] += st == 2
+            j["upcoming"] += st in (0, 1)
+    _recover_unscheduled(cid, sessions)
+    for x in sessions:
+        if not x["teacher"] and x.get("teacher_id"):
+            x["teacher"] = tname.get(x["teacher_id"], "")
+    leaves, terms = _leaves_and_terms(sessions, [])
+    term_of = {}
+    for t in terms:
+        if t["date"] and (t["teacher_id"] not in term_of or t["date"] < term_of[t["teacher_id"]]["date"]):
+            term_of[t["teacher_id"]] = t
+    for x in sessions:
+        x["leave"] = leaves.get((x["kind"], x["id"]))
+        t = term_of.get(x.get("teacher_id"))
+        x["term"] = t if t and x["start"] and x["start"][:10] >= t["date"] and x["status_text"] in ACTIVE else None
+    # HV xin nghỉ buổi nào (đơn nghỉ HV tự tạo trên ICL) — ICL vẫn giữ HV trong danh sách buổi nên phải tra riêng
+    names = {u.get("user_id"): _uname(u) for u in det.get("joined_students") or []}
+    by_id = {x["id"]: x for x in sessions}
+    off_count = {}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        res = list(ex.map(_learner_leaves, list(names)[:30]))
+    for uid, reqs in zip(list(names)[:30], res):
+        for r in reqs:
+            for ss in r["sessions"]:
+                x = by_id.get(ss["id"]) if ss["kind"] == "1-N" else None
+                if x is not None and ss["ok"]:
+                    x.setdefault("hv_off", []).append({"user_id": uid, "name": names.get(uid, ""), "comment": r["comment"][:120],
+                                                       "created": r["created"]})
+                    off_count[uid] = off_count.get(uid, 0) + 1
+    sessions.sort(key=lambda r: r["start"] or "9999")
+    now = _now_vn()
+    students = []
+    for u in det.get("joined_students") or []:
+        j = joined.get(u.get("user_id"), {"total": 0, "done": 0, "upcoming": 0})
+        students.append({"user_id": u.get("user_id"), "username": u.get("user_username") or "", "name": _uname(u),
+                         "email": u.get("user_email") or "", "off": off_count.get(u.get("user_id"), 0), **j})
+    unpaid = [{"user_id": u.get("user_id"), "username": u.get("user_username") or "", "name": _uname(u)}
+              for u in det.get("unpaid_students") or [] if isinstance(u, dict)]
+    weekly = [{
+        "dow": DOW[(int(w.get("day_of_week_local") or w.get("day_of_week") or 1) - 1) % 7],
+        "wd": (int(w.get("day_of_week_local") or w.get("day_of_week") or 1) - 1) % 7,
+        "start": w.get("start_time_local") or w.get("start_time") or "", "end": w.get("end_time_local") or w.get("end_time") or "",
+        "teacher_id": w.get("teacher_id"), "teacher": tname.get(w.get("teacher_id"), ""),
+    } for w in det.get("schedules") or []]
+    if not weekly:
+        # lớp chưa gán GV thường chưa có "schedules" → suy ra lịch tuần từ các buổi (giống mục "Lịch trong tuần" trên Admin ICL)
+        slots = {}
+        for x in sessions:
+            if not x["start"] or x["status_text"] == "Đã huỷ" or x["deleted"]:
+                continue
+            wd = time.strptime(x["start"][:10], "%Y-%m-%d").tm_wday
+            k = (wd, x["start"][11:16], (x["end"] or "")[11:16])
+            e = slots.setdefault(k, {"dow": DOW[wd], "wd": wd, "start": k[1], "end": k[2], "teacher_id": None, "teachers": set(), "n": 0})
+            e["n"] += 1
+            if x["teacher"]:
+                e["teachers"].add(x["teacher"])
+        need = 2 if len(sessions) >= 6 else 1
+        for e in slots.values():
+            if e["n"] >= need:
+                weekly.append({"dow": e["dow"], "wd": e["wd"], "start": e["start"], "end": e["end"], "teacher_id": None,
+                               "teacher": ", ".join(sorted(e["teachers"])), "derived": True})
+    weekly.sort(key=lambda w: (w["wd"], w["start"]))
+    teachers = {}
+    for x in sessions:
+        if not x.get("teacher_id"):
+            continue
+        t = teachers.setdefault(x["teacher_id"], {"teacher_id": x["teacher_id"], "name": x["teacher"], "total": 0, "done": 0,
+                                                 "upcoming": 0, "first": "", "last": "", "next": ""})
+        t["total"] += 1
+        t["done"] += x["status"] == 2
+        if x["status_text"] in ACTIVE and x["start"] and x["start"] >= now:
+            t["upcoming"] += 1
+            t["next"] = t["next"] or x["start"]
+        if x["start"]:
+            t["first"] = t["first"] or x["start"]
+            t["last"] = x["start"]
+    for t in teachers.values():
+        t["term"] = term_of.get(t["teacher_id"])
+        t["in_schedule"] = any(w["teacher_id"] == t["teacher_id"] for w in weekly)
+    out = {
+        "info": {
+            "id": cid, "title": det.get("grpcls_title") or "", "subject": subject,
+            "status_text": GROUP_STATUS.get(det.get("grpcls_status"), str(det.get("grpcls_status"))),
+            "start": vn_time(det.get("grpcls_start_datetime")), "end": vn_time(det.get("grpcls_end_datetime")),
+            "seats": det.get("grpcls_total_seats") or 0, "booked": det.get("grpcls_booked_seats") or 0,
+            "students": det.get("joined_students_count") or len(students), "duration": det.get("grpcls_duration"),
+            "sessions": len(sessions), "done": sum(1 for x in sessions if x["status"] == 2),
+            "needs_cover": (det.get("assign_summary") or {}).get("needs_cover_count") or 0,
+            "upcoming": sum(1 for x in sessions if x["status_text"] in ("Đã lên lịch", "Chờ giáo viên") and x["start"] and x["start"] >= now),
+            "unscheduled": sum(1 for x in sessions if x["status_text"] == "Chưa lên lịch"),
+            "waiting": sum(1 for x in sessions if x["status_text"] == "Chờ giáo viên"),
+            "cancelled": sum(1 for x in sessions if x["status_text"] == "Đã huỷ"),
+            "next": next((x["start"] for x in sessions if x["status_text"] in ("Đã lên lịch", "Chờ giáo viên") and x["start"] and x["start"] >= now), ""),
+        },
+        "weekly": weekly, "sessions": sessions, "students": students, "unpaid": unpaid,
+        "teachers": sorted(teachers.values(), key=lambda t: (-(t["upcoming"] > 0), t["last"]), reverse=False),
+        "terminations": terms, "now": now,
+        "fetched_at": time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + VN)),
+    }
+    _ccache[cid] = (time.time(), out)
+    return out
+
+
+LL_STATUS = {1: "Chờ xử lý", 2: "Đã xử lý", 3: "Từ chối", 4: "Đã huỷ"}
+
+
+def _learner_leaves(uid: int) -> list:
+    """Đơn xin nghỉ HV tự tạo trên ICL (Admin ICL → Đơn nghỉ phép học viên), kèm các buổi bị gỡ do đơn.
+    Chỉ lấy chi tiết các đơn tạo trong ~90 ngày gần đây (tối đa 20 đơn)."""
+    try:
+        rows = get("/admin/learner-leave-requests", {"learner_id": uid, "page": 1, "per_page": 100}, base=CORE) or []
+    except IcanError:
+        return []
+    rows = [r for r in rows if isinstance(r, dict) and r.get("learner_id") == uid]
+    rows.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+    cutoff = _utc(_ts(-90))[:10]
+    recent = [r for r in rows if (r.get("created_at") or "")[:10] >= cutoff][:20]
+
+    def det(r):
+        try:
+            return get(f"/admin/learner-leave-requests/{r['leave_request_id']}", {}, base=CORE) or {}
+        except IcanError:
+            return {}
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        dets = list(ex.map(det, recent))
+    out = []
+    for r, d in zip(recent, dets):
+        ss = []
+        for x in d.get("sessions") or []:
+            snap = x.get("snapshot") or {}
+            ss.append({
+                "kind": "1-N" if x.get("session_type") == "groupclass" else "1-1", "id": x.get("session_id"),
+                "title": x.get("session_title") or x.get("subject_name") or "", "subject": x.get("subject_name") or "",
+                "start": vn_time(x.get("session_start_at")), "action": x.get("action") or "",
+                "ok": bool(x.get("is_valid")) and not x.get("error_message"), "error": x.get("error_message") or "",
+                "teacher_id": snap.get("teacher_id"), "order_id": snap.get("order_id"),
+            })
+        out.append({
+            "id": r.get("leave_request_id"), "created": vn_time(r.get("created_at")), "comment": r.get("comment") or "",
+            "status": r.get("status"), "status_text": LL_STATUS.get(r.get("status"), str(r.get("status") or "")),
+            "total": r.get("total_sessions") or len(ss), "sessions": ss,
+        })
+    return out
+
+
 def student(uid: int) -> dict:
     hit = _cache.get(uid)
     if hit and time.time() - hit[0] < CACHE_TTL:
@@ -414,6 +614,28 @@ def student(uid: int) -> dict:
         })
     classes, gsessions = _group_classes_of(uid)
     sessions += gsessions
+    # buổi HV tự xin nghỉ: 1-1 → buổi chuyển "Chưa lên lịch" mất giờ → điền lại giờ gốc; 1-N → HV bị gỡ khỏi buổi → thêm lại buổi đó
+    lleaves = _learner_leaves(uid)
+    by_key = {(x["kind"], x["id"]): x for x in sessions}
+    for r in lleaves:
+        info = {"request_id": r["id"], "created": r["created"], "comment": r["comment"][:200], "status_text": r["status_text"]}
+        for ss in r["sessions"]:
+            if not ss["ok"]:
+                continue
+            x = by_key.get((ss["kind"], ss["id"]))
+            if x is not None and not x["start"]:
+                x["start"] = ss["start"]          # 1-1 bị gỡ lịch, chưa xếp lại → hiện ở giờ gốc
+            if x is not None and x["start"][:16] == ss["start"][:16]:
+                x["hv_leave"] = info
+                continue
+            # buổi không còn trong lịch của HV (1-N đã gỡ HV) hoặc 1-1 đã được xếp lại sang giờ khác → thêm mục ở giờ gốc
+            moved_to = x["start"] if x is not None else ""
+            sessions.append({
+                "kind": ss["kind"], "id": f"hvl-{r['id']}-{ss['id']}", "order_id": ss.get("order_id"), "title": ss["title"], "sub": "",
+                "subject": ss["subject"], "start": ss["start"], "end": "", "status": None, "status_text": "HV xin nghỉ",
+                "trial": False, "teacher": teacher_name.get(ss.get("teacher_id"), "") or (x or {}).get("teacher", ""),
+                "teacher_id": ss.get("teacher_id"), "synthetic": True, "hv_leave": {**info, "moved_to": moved_to},
+            })
     pats = _patterns(sessions)
     gaps = _gaps(sessions, pats, _ts(-14), _ts(45))
     leaves, terms = _leaves_and_terms(sessions, gaps)
@@ -427,6 +649,8 @@ def student(uid: int) -> dict:
         x["term"] = t if t and x["start"] and x["start"][:10] >= t["date"] and (x["status_text"] in ACTIVE or x.get("gap")) else None
     # ngày trống chỉ giữ lại khi có lý do rõ ràng (GV nghỉ / dừng hợp tác) hoặc nằm trong 14 ngày gần đây → 28 ngày tới
     gaps = [g for g in gaps if g["leave"] or g["term"] or g["start"] <= _ts(28)]
+    for x in sessions + gaps:
+        x.setdefault("hv_leave", None)
     sessions.sort(key=lambda r: r["start"] or "9999")
     out = {
         "profile": {
@@ -435,6 +659,7 @@ def student(uid: int) -> dict:
             "sale_code": det.get("userSaleCode") or "",
         },
         "orders": orders, "classes": classes, "sessions": sessions, "gaps": gaps, "weekly": _weekly(sessions), "terminations": terms,
+        "learner_leaves": lleaves,
         "now": _now_vn(), "fetched_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() + VN)),
     }
     _cache[uid] = (time.time(), out)

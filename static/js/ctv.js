@@ -995,8 +995,8 @@ async function pageDocs(v) {
   };
   const paintTable = () => {
     tlimit = 200;
-    $('#doc-body').innerHTML = `<div class="search hb-search">${icon('search')}<input class="input full" id="doc-tq" placeholder="Tìm theo tên, mã… (VD: Melanie, TC015145 — gõ không dấu cũng được)" autocomplete="off" value="${esc(q)}"></div>
-      <div class="small muted" id="doc-count" style="margin:6px 2px 8px"></div><div id="doc-table"></div>`;
+    $('#doc-body').innerHTML = `<div class="search hb-search">${icon('search')}<input class="input full" id="doc-tq" placeholder="Tìm theo tên, mã… (VD: Melanie, TC015145 — gõ không dấu cũng được)" autocomplete="off" value="${esc(q)}"><span class="search-meta" id="doc-count"></span></div>
+      <div id="doc-table"></div>`;
     paintRows();
     let timer;
     $('#doc-tq').oninput = e => { clearTimeout(timer); timer = setTimeout(() => { q = e.target.value.trim(); tlimit = 200; paintRows(); }, 150); };
@@ -1095,8 +1095,8 @@ async function pageDocs(v) {
     } catch (er) { box._mail = null; box.innerHTML = `<div class="small muted">${esc(er.message)}</div>`; }
   };
   const paintMilo = () => {
-    $('#doc-body').innerHTML = `<div class="search hb-search">${icon('search')}<input class="input full" id="milo-q" placeholder="Tìm học viên Milo theo tên, email hoặc SĐT (gõ không dấu cũng được)" autocomplete="off" value="${esc(q)}"></div>
-      <div class="small muted" id="milo-count" style="margin:6px 2px 8px">${d.ready ? `Dữ liệu cập nhật lúc ${d.data_at.slice(11, 16)} ${fmtDate(d.data_at.slice(0, 10))} · gõ ít nhất 2 ký tự` : 'Đang chờ dữ liệu từ Google Sheet (tối đa ~2 phút)…'}${d.partial && d.ready ? ' · <span class="badge amber">Đang tải lịch sử lần đầu — chưa có ~200 dòng mới nhất mỗi file, chờ thêm vài phút</span>' : ''}</div><div id="milo-res"></div>`;
+    $('#doc-body').innerHTML = `<div class="search hb-search">${icon('search')}<input class="input full" id="milo-q" placeholder="Tìm học viên Milo theo tên, email hoặc SĐT (gõ không dấu cũng được, ít nhất 2 ký tự)" autocomplete="off" value="${esc(q)}"><span class="search-meta" id="milo-count">${d.ready ? `Cập nhật ${d.data_at.slice(11, 16)} ${fmtDate(d.data_at.slice(0, 10)).slice(0, 5)}${d.partial ? ' · đang tải lịch sử lần đầu' : ''}` : 'Đang chờ dữ liệu từ Google Sheet…'}</span></div>
+      <div id="milo-res"></div>`;
     let timer, seq = 0;
     const go = async () => {
       const my = ++seq, text = q;
@@ -1305,7 +1305,7 @@ async function refreshPipNav() {
 /* =========================================================
    Tra cứu học viên — dữ liệu trực tiếp từ Admin ICL (chỉ đọc)
    ========================================================= */
-const hvStatusCls = t => ({ 'Hoàn thành': 'green', 'Đã lên lịch': 'blue', 'Đã huỷ': 'red', 'Chưa lên lịch': 'amber', 'Chờ giáo viên': 'amber', 'Không có buổi': 'red' })[t] || '';
+const hvStatusCls = t => ({ 'HV xin nghỉ': 'accent', 'Hoàn thành': 'green', 'Đã lên lịch': 'blue', 'Đã huỷ': 'red', 'Chưa lên lịch': 'amber', 'Chờ giáo viên': 'amber', 'Không có buổi': 'red' })[t] || '';
 const hvBadge = t => `<span class="badge ${hvStatusCls(t)}">${esc(t || '—')}</span>`;
 const hvDT = s => s ? `${dowOf(s.slice(0, 10))} ${fmtDate(s)} <b>${s.slice(11, 16)}</b>` : '—';
 const hvTime = s => s.start ? `${s.start.slice(11, 16)} – ${(s.end || '').slice(11, 16)}` : 'Chưa xếp giờ';
@@ -1314,7 +1314,8 @@ const hvWhat = s => (s.kind === '1-N' ? `${esc(s.title)}${s.sub ? ` <span class=
 /* cảnh báo GV nghỉ / dừng hợp tác gắn trên từng buổi */
 const hvLeaveDays = l => l.from === l.to ? fmtDate(l.from).slice(0, 5) : `${fmtDate(l.from).slice(0, 5)}–${fmtDate(l.to).slice(0, 5)}`;
 const hvFlags = s => (s.leave ? `<span class="badge red" title="${esc(s.leave.reason || '')}">${icon('alert')} ${esc(s.leave.label)} · ${esc(s.leave.teacher)} nghỉ ${hvLeaveDays(s.leave)}${s.moved ? ' · buổi đã bị gỡ lịch' : ''}</span>` : '')
-  + (s.term ? `<span class="badge red">${icon('alert')} GV dừng hợp tác từ ${fmtDate(s.term.date)} (${esc(s.term.status_text)})</span>` : '');
+  + (s.term ? `<span class="badge red">${icon('alert')} GV dừng hợp tác từ ${fmtDate(s.term.date)} (${esc(s.term.status_text)})</span>` : '')
+  + (s.hv_leave ? `<span class="badge accent" title="${esc(s.hv_leave.comment || '')}">HV xin nghỉ · đơn #${s.hv_leave.request_id} tạo ${esc(znsTime(s.hv_leave.created))}${s.hv_leave.moved_to ? ` · buổi đã xếp lại vào ${esc(hvDT(s.hv_leave.moved_to).replace(/<[^>]+>/g, ''))}` : ''}</span>` : '');
 const hvKind = s => `<span class="hv-kind ${s.kind === '1-N' ? 'n' : ''}">${s.kind}</span>`;
 
 /* ZNS báo nghỉ (Zenify): kiểm tra theo SĐT HV trong NGÀY GV TẠO ĐƠN */
@@ -1372,10 +1373,9 @@ async function pageHV(v) {
   v.innerHTML = `
     <div class="card card-pad hv-search">
       <form id="hv-form" class="hv-form">
-        <div class="search">${icon('search')}<input class="input full" id="hv-q" placeholder="VD: SPW12345678 · 0912345678 · email@gmail.com" autocomplete="off"></div>
+        <div class="search">${icon('search')}<input class="input full" id="hv-q" placeholder="Tìm theo mã HV (SPW…), email, ID ICL hoặc SĐT — SĐT nhập kiểu nào cũng được (0…, +84…, có dấu cách)" autocomplete="off"></div>
         <button class="btn btn-primary" id="hv-go">Tìm</button>
       </form>
-      <p class="hint small" style="margin:8px 0 0">Tìm theo mã HV (SPW…), email, ID ICL hoặc SĐT — SĐT nhập kiểu nào cũng được (0…, +84…, có dấu cách), hệ thống tự bỏ số 0 đầu.</p>
     </div>
     <div id="hv-out"></div>`;
   const out = $('#hv-out', v);
@@ -1416,6 +1416,7 @@ async function pageHV(v) {
     const wd0 = new Date(now.slice(0, 10) + 'T00:00:00').getDay(), weekEnd = ymd(addDays(new Date(now.slice(0, 10) + 'T00:00:00'), (7 - wd0) % 7 + (wd0 === 6 || wd0 === 0 ? 7 : 0)));
     const soon = upcoming.filter(s => s.start.slice(0, 10) <= weekEnd);
     const flagged = ALL.filter(s => s.leave || s.term);
+    const LL = d.learner_leaves || [];
     const reqs = Object.values(ALL.filter(s => s.leave).reduce((m, s) => { const k = s.leave.request_id || s.leave.teacher + s.leave.from; (m[k] ||= { ...s.leave, n: 0 }).n++; return m; }, {}));
     const next = upcoming[0];
     const n = (st, trial) => S.filter(s => s.status_text === st && (trial == null || !!s.trial === trial)).length;
@@ -1428,13 +1429,22 @@ async function pageHV(v) {
     ].join('');
 
     out.innerHTML = `
-      <div class="hv-grid">
-        <div class="hv-main">
-          <div class="card card-pad">
-            <div class="hv-head"><div><h3 style="margin:0">${esc(p.name || '—')} <span class="muted small">· ${esc(p.username)}</span></h3>
-              <div class="small muted">${esc(p.phone || '')}${p.email ? ' · ' + esc(p.email) : ''} · ID ICL ${p.user_id}${p.source ? ' · ' + esc(p.source) : ''}${p.sale_code ? ' · Sale ' + esc(p.sale_code) : ''}</div></div>
-              <div class="actions">${back}<span class="small muted">Cập nhật ${esc(d.fetched_at.slice(11, 16))}</span><button class="btn btn-sm" id="hv-reload">${icon('refresh')} Tải lại</button></div></div>
+      <div class="card card-pad hv-headcard">
+        <div class="hv-head"><div class="hv-who"><h3 style="margin:0">${esc(p.name || '—')} <span class="muted small">· ${esc(p.username)}</span></h3>
+          <div class="small muted">${esc(p.phone || '')}${p.email ? ' · ' + esc(p.email) : ''} · ID ICL ${p.user_id}${p.source ? ' · ' + esc(p.source) : ''}${p.sale_code ? ' · Sale ' + esc(p.sale_code) : ''}</div></div>
+          <div class="seg hv-ntabs" id="hv-tabs">
+            <button data-t="ov" class="active">Tổng quan</button>
+            <button data-t="all">Tất cả buổi <span class="n">${S.length}</span></button>
+            <button data-t="hvl">Đơn nghỉ HV <span class="n">${LL.length}</span></button>
+            <button data-t="zns">Đơn nghỉ GV và ZNS báo PH <span class="n">${reqs.length}</span></button>
+            <button data-t="groups">Lớp 1-N <span class="n">${d.classes.length}</span></button>
+            <button data-t="orders">Đơn hàng <span class="n">${d.orders.length}</span></button>
           </div>
+          <div class="actions">${back}<span class="small muted">Cập nhật ${esc(d.fetched_at.slice(11, 16))}</span><button class="btn btn-sm" id="hv-reload">${icon('refresh')} Tải lại</button></div></div>
+      </div>
+      <div class="card card-pad" id="hv-tabwrap" hidden><div id="hv-tab"></div></div>
+      <div class="hv-grid" id="hv-ov">
+        <div class="hv-main">
           ${alerts ? `<div class="hv-alerts">${alerts}</div>` : ''}
           <div class="hv-hero ${next && (next.leave || next.term) ? 'warn' : ''}">
             <div class="hv-hero-l">${icon('bell')} Lớp học sắp diễn ra</div>
@@ -1445,7 +1455,7 @@ async function pageHV(v) {
               : `<div class="hv-hero-t">Chưa có buổi nào được lên lịch</div>`}
           </div>
           <div class="card card-pad hv-stats">
-            <div class="big"><b>${S.length}</b><span>Tổng số buổi</span></div>
+            <div class="big"><b>${S.filter(s => !s.synthetic).length}</b><span>Tổng số buổi</span></div>
             <div><b class="c-blue">${n('Hoàn thành', false)}</b><span>Buổi đã hoàn thành</span></div>
             <div><b class="c-red">${n('Đã lên lịch', false) + n('Chờ giáo viên', false)}</b><span>Buổi đã lên lịch</span></div>
             <div><b class="c-green">${n('Chưa lên lịch', false)}</b><span>Buổi chưa lên lịch</span></div>
@@ -1464,15 +1474,6 @@ async function pageHV(v) {
               ${soon.length ? `<div class="hv-up">${soon.map(s => `<div class="hv-urow ${s.leave || s.term ? 'warn' : ''}"><div class="hv-udate"><b>${fmtDate(s.start).slice(0, 5)}</b><span>${dowOf(s.start.slice(0, 10))}</span></div>
                 <div><b>${hvTime(s)}</b> ${hvKind(s)} ${hvWhat(s)}<div class="small muted">GV ${esc(s.teacher || '—')}</div>${hvFlags(s) ? `<div class="hv-flags">${hvFlags(s)}</div>` : ''}</div></div>`).join('')}</div>` : emptyState(upcoming.length ? `Tuần này không còn buổi — buổi tiếp theo ${fmtDate(upcoming[0].start)}` : 'Không có buổi sắp tới')}
             </div>
-          </div>
-          <div class="card card-pad">
-            <div class="seg" id="hv-tabs">
-              <button data-t="all" class="active">Tất cả buổi <span class="n">${S.length}</span></button>
-              <button data-t="groups">Lớp 1-N <span class="n">${d.classes.length}</span></button>
-              <button data-t="orders">Đơn hàng <span class="n">${d.orders.length}</span></button>
-              <button data-t="zns">Đơn nghỉ GV & ZNS báo PH <span class="n">${reqs.length}</span></button>
-            </div>
-            <div id="hv-tab" style="margin-top:14px"></div>
           </div>
         </div>
         <div class="hv-side"><div class="card card-pad"><h3 class="hv-h">Thời khoá biểu</h3><div id="hv-cal"></div><div id="hv-day"></div></div></div>
@@ -1494,7 +1495,7 @@ async function pageHV(v) {
       for (let i = 1; i <= days; i++) {
         const k = `${ym}-${pad(i)}`, L = byDay[k] || [];
         const real = L.filter(s => !s.gap);
-        const cls = [k === sel ? 'sel' : '', k === now.slice(0, 10) ? 'today' : '', real.length ? 'has' : '', L.some(s => s.leave || s.term) ? 'warn' : '', !real.length && L.length ? 'gap' : ''].join(' ');
+        const cls = [k === sel ? 'sel' : '', k === now.slice(0, 10) ? 'today' : '', real.length ? 'has' : '', L.some(s => s.leave || s.term) ? 'warn' : '', !real.length && L.length ? 'gap' : '', L.some(s => s.hv_leave) ? 'hvl' : ''].join(' ');
         cells.push(`<button class="${cls}" data-d="${k}">${i}${L.length ? '<i></i>' : ''}</button>`);
       }
       $('#hv-cal', out).innerHTML = `<div class="hv-calh"><button class="btn btn-sm" data-m="-1">${icon('chevL')}</button><b>Tháng ${m} ${y}</b><button class="btn btn-sm" data-m="1">${icon('chevR')}</button></div>
@@ -1512,10 +1513,10 @@ async function pageHV(v) {
     /* ---- tabs ---- */
     const tab = $('#hv-tab', out);
     const paintAll = (f = 'all') => {
-      const rows = (f === 'up' || f === 'warn' ? ALL : S).filter(x => f === 'all' || (f === 'up' ? upcoming.includes(x) : f === 'warn' ? x.leave || x.term : x.status_text === f))
+      const rows = (f === 'up' || f === 'warn' ? ALL : S).filter(x => f === 'all' || (f === 'up' ? upcoming.includes(x) : f === 'warn' ? x.leave || x.term : f === 'hvl' ? x.hv_leave : x.status_text === f))
         .sort((a, b) => f === 'up' ? 0 : (b.start || '').localeCompare(a.start || ''));
       tab.innerHTML = `<div class="seg" id="hv-lf" style="margin-bottom:12px">
-          ${[['all', 'Tất cả'], ['up', 'Sắp tới'], ['warn', `GV nghỉ / dừng (${flagged.length})`], ['Hoàn thành', 'Đã học'], ['Đã huỷ', 'Đã huỷ'], ['Chưa lên lịch', 'Chưa lên lịch']].map(([k, l]) => `<button data-f="${k}" class="${k === f ? 'active' : ''}">${l}</button>`).join('')}
+          ${[['all', 'Tất cả'], ['up', 'Sắp tới'], ['warn', `GV nghỉ / dừng (${flagged.length})`], ['hvl', `HV xin nghỉ (${S.filter(x => x.hv_leave).length})`], ['Hoàn thành', 'Đã học'], ['Đã huỷ', 'Đã huỷ'], ['Chưa lên lịch', 'Chưa lên lịch']].map(([k, l]) => `<button data-f="${k}" class="${k === f ? 'active' : ''}">${l}</button>`).join('')}
         </div><div id="hv-lt"></div>`;
       dataTable($('#hv-lt', tab), rows, [
         { label: 'Thời gian', render: r => r.start ? hvDT(r.start) + (r.end ? ` – ${r.end.slice(11, 16)}` : '') : '<span class="muted">Chưa xếp</span>' },
@@ -1523,7 +1524,7 @@ async function pageHV(v) {
         { label: 'Nội dung', render: r => hvWhat(r) + (hvFlags(r) ? `<div class="hv-flags">${hvFlags(r)}</div>` : '') },
         { label: 'Trạng thái', render: r => hvBadge(r.status_text) },
         { label: 'Giáo viên', render: r => esc(r.teacher || '—') },
-        { label: 'Mã buổi', render: r => r.gap ? '<span class="small muted">—</span>' : `<span class="small muted">${r.id}${r.order_id ? ' · đơn ' + r.order_id : ''}</span>` },
+        { label: 'Mã buổi', render: r => r.gap || r.synthetic ? '<span class="small muted">—</span>' : `<span class="small muted">${r.id}${r.order_id ? ' · đơn ' + r.order_id : ''}</span>` },
       ], { pageSize: 15, empty: 'Không có buổi nào' });
       $('#hv-lf', tab).onclick = e => { const b = e.target.closest('[data-f]'); if (b) paintAll(b.dataset.f); };
     };
@@ -1550,9 +1551,21 @@ async function pageHV(v) {
           ${r.created ? `<button class="btn btn-sm" data-zns="${r.created.slice(0, 10)}" data-gv="${esc(r.teacher || '')}">Kiểm tra ZNS ngày ${fmtDate(r.created).slice(0, 5)}</button>` : ''}</div><div class="zns-out"></div></div>`).join('')}</div>`;
       if (reqs.length) bindZns($('#hv-zns', tab), uid);
     };
-    const paint = t => { $$('#hv-tabs button', out).forEach(b => b.classList.toggle('active', b.dataset.t === t)); ({ all: paintAll, groups: paintGroups, orders: paintOrders, zns: paintZns })[t](); };
+    const paintHvl = () => dataTable(tab, LL, [
+      { label: 'ID', render: r => `<b>${r.id}</b>` },
+      { label: 'Ngày tạo', render: r => `<span style="white-space:nowrap">${esc(znsTime(r.created))}</span>` },
+      { label: 'Buổi xin nghỉ', render: r => r.sessions.length ? r.sessions.map(x => `<div class="small">${hvKind(x)} ${hvDT(x.start)} · ${esc(x.title)}${x.ok ? '' : ` <span class="c-red">(lỗi: ${esc(x.error || 'không hợp lệ')})</span>`}</div>`).join('') : `<span class="small muted">${r.total} buổi</span>` },
+      { label: 'Lý do', render: r => `<div class="small gv-reason">${esc(r.comment || '—')}</div>` },
+      { label: 'Trạng thái', render: r => `<span class="badge ${r.status === 2 ? 'green' : r.status === 1 ? 'amber' : ''}">${esc(r.status_text)}</span>` },
+    ], { pageSize: 15, empty: 'HV chưa tạo đơn xin nghỉ nào (90 ngày gần đây)' });
+    // Tổng quan = dashboard HV; các tab khác hiện thay chỗ dashboard
+    const paint = t => {
+      $$('#hv-tabs button', out).forEach(b => b.classList.toggle('active', b.dataset.t === t));
+      $('#hv-ov', out).hidden = t !== 'ov'; $('#hv-tabwrap', out).hidden = t === 'ov';
+      if (t !== 'ov') ({ all: paintAll, groups: paintGroups, orders: paintOrders, zns: paintZns, hvl: paintHvl })[t]();
+    };
     $('#hv-tabs', out).onclick = e => { const b = e.target.closest('[data-t]'); if (b) paint(b.dataset.t); };
-    paint('all');
+    paint('ov');
     $('#hv-back', out)?.addEventListener('click', () => search($('#hv-q', v).value));
     $('#hv-reload', out).onclick = () => detail(uid, list);
   };
@@ -1569,10 +1582,9 @@ async function pageGV(v) {
   v.innerHTML = `
     <div class="card card-pad hv-search">
       <form id="gv-form" class="hv-form">
-        <div class="search">${icon('search')}<input class="input full" id="gv-q" placeholder="VD: Thùy Dung 4 · thuy dung · TC018303 · 1087" autocomplete="off"></div>
+        <div class="search">${icon('search')}<input class="input full" id="gv-q" placeholder="Tìm theo tên GV (gõ không dấu, một phần tên cũng được), mã GV (TC…), ID ICL hoặc email" autocomplete="off"></div>
         <button class="btn btn-primary">Tìm</button>
       </form>
-      <p class="hint small" style="margin:8px 0 0">Tìm theo tên GV (gõ không dấu, một phần tên cũng được), mã GV (TC…), ID ICL hoặc email.</p>
     </div>
     <div id="gv-out"></div>`;
   const out = $('#gv-out', v), q0 = store.get('gv_q') || '';
@@ -1650,16 +1662,184 @@ async function pageGV(v) {
   if (q0) search(q0); else $('#gv-q', v).focus();
 }
 
+/* Tra cứu lớp 1-N theo mã lớp: lịch cố định, từng buổi (GV, sĩ số, GV nghỉ, HV xin nghỉ), HV trong lớp, GV dạy */
+const clsOff = s => s.hv_off && s.hv_off.length ? `<span class="badge accent" title="${esc(s.hv_off.map(o => `${o.name}: ${o.comment}`).join('\n'))}">HV xin nghỉ: ${esc(s.hv_off.map(o => o.name).join(', '))}</span>` : '';
+async function pageClass(v) {
+  v.innerHTML = `
+    <div class="card card-pad hv-search">
+      <form id="cl-form" class="hv-form">
+        <div class="search">${icon('search')}<input class="input full" id="cl-q" placeholder="Tìm lớp 1-N theo mã lớp — gõ một phần mã cũng được (VD: FD9-1138, 000096)" autocomplete="off"></div>
+        <button class="btn btn-primary">Tìm</button>
+      </form>
+    </div>
+    <div id="cl-out"></div>`;
+  const out = $('#cl-out', v), q0 = store.get('cl_q') || '';
+  $('#cl-q', v).value = q0;
+  const search = async q => {
+    q = q.trim(); if (!q) return;
+    store.set('cl_q', q);
+    out.innerHTML = loading(3);
+    let list;
+    try { list = await api('/ican/classes', { query: { q } }); }
+    catch (e) { out.innerHTML = `<div class="card card-pad">${emptyState(e.message)}</div>`; return; }
+    if (!list.length) { out.innerHTML = `<div class="card card-pad">${emptyState(`Không tìm thấy lớp nào khớp "${q}"`)}</div>`; return; }
+    if (list.length === 1) return detail(list[0].id, list);
+    out.innerHTML = `<div class="card card-pad"><h3 style="margin-bottom:10px">${list.length} lớp — chọn một lớp</h3><div id="cl-list"></div></div>`;
+    dataTable($('#cl-list', out), list, [
+      { label: 'ID', render: r => `<b>${r.id}</b>` },
+      { label: 'Mã lớp', render: r => `<a href="#" data-cid="${r.id}"><b>${esc(r.title)}</b></a><div class="small muted">${esc(r.subject)}</div>` },
+      { label: 'Trạng thái', render: r => hvBadge(r.status_text) },
+      { label: 'Thời gian', render: r => `${fmtDate(r.start)} → ${fmtDate(r.end)}` },
+      { label: 'Sĩ số', cls: 'num', render: r => `${r.students}/${r.seats}` },
+      { label: 'Số buổi', cls: 'num', render: r => r.sessions },
+    ]);
+    out.querySelectorAll('[data-cid]').forEach(a => a.onclick = e => { e.preventDefault(); detail(+a.dataset.cid, list); });
+  };
+  const detail = async (cid, list) => {
+    out.innerHTML = loading(5);
+    let d;
+    try { d = await api(`/ican/class/${cid}`); }
+    catch (e) { out.innerHTML = `<div class="card card-pad">${emptyState(e.message)}</div>`; return; }
+    const I = d.info, S = d.sessions, now = d.now;
+    const upcoming = S.filter(s => s.start && (s.end || s.start) >= now && ['Đã lên lịch', 'Chờ giáo viên'].includes(s.status_text) || (s.moved && s.start >= now));
+    const wd0 = new Date(now.slice(0, 10) + 'T00:00:00').getDay(), weekEnd = ymd(addDays(new Date(now.slice(0, 10) + 'T00:00:00'), (7 - wd0) % 7 + (wd0 === 6 || wd0 === 0 ? 7 : 0)));
+    const soon = upcoming.filter(s => s.start.slice(0, 10) <= weekEnd);
+    const warn = S.filter(s => s.leave || s.term);
+    const back = list && list.length > 1 ? `<button class="btn btn-sm" id="cl-back">${icon('chevL')} Danh sách</button>` : '';
+    const flags = s => [hvFlags(s), clsOff(s), s.moved ? '<span class="badge amber">Buổi đã bị gỡ lịch</span>' : '', s.delete_reason ? `<span class="badge">${esc(s.delete_reason)}</span>` : ''].join('');
+    const alerts = [
+      ...d.terminations.filter(t => S.some(s => s.term && s.term.teacher_id === t.teacher_id)).map(t => `<div class="hv-alert">${icon('alert')}<div><b>GV ${esc(t.teacher)} dừng hợp tác từ ${fmtDate(t.date)}</b> · ${esc(t.status_text)}
+        <div class="small">${S.filter(s => s.term && s.term.teacher_id === t.teacher_id).length} buổi của lớp từ ngày đó bị ảnh hưởng</div></div></div>`),
+      ...(() => { const l = S.filter(s => s.leave), fut = l.filter(s => s.start >= now.slice(0, 10)); return l.length ? [`<div class="hv-alert">${icon('alert')}<div><b>${fut.length ? fut.length + ' buổi sắp tới' : 'Gần đây có buổi'} trùng ngày GV có đơn nghỉ</b>
+        <div class="small">${l.slice(-4).map(s => `${hvDT(s.start)} · ${esc(s.sub)} · ${esc(s.leave.teacher || s.teacher)} · ${esc(s.leave.label)}${s.moved ? ' · buổi đã bị gỡ lịch' : ''}`).join('<br>')}</div></div></div>`] : []; })(),
+    ].join('');
+    out.innerHTML = `
+      <div class="card card-pad hv-headcard">
+        <div class="hv-head"><div class="hv-who"><h3 style="margin:0">${esc(I.title)} <span class="muted small">· ${esc(I.subject)}</span> ${hvBadge(I.status_text)}</h3>
+          <div class="small muted">ID ${I.id} · ${fmtDate(I.start)} → ${fmtDate(I.end)} · Sĩ số ${I.students}/${I.seats} · Đã học ${I.done}/${I.sessions} buổi${I.needs_cover ? ` · <b class="c-red">${I.needs_cover} buổi cần GV dạy thay</b>` : ''}</div></div>
+          <div class="seg hv-ntabs" id="cl-tabs">
+            <button data-t="ov" class="active">Tổng quan</button>
+            <button data-t="sess">Lịch học <span class="n">${S.length}</span></button>
+            <button data-t="stu">Học viên <span class="n">${d.students.length}</span></button>
+            <button data-t="tea">Giáo viên <span class="n">${d.teachers.length}</span></button>
+          </div>
+          <div class="actions">${back}<span class="small muted">Cập nhật ${esc(d.fetched_at.slice(11, 16))}</span><button class="btn btn-sm" id="cl-reload">${icon('refresh')} Tải lại</button></div></div>
+      </div>
+      <div class="card card-pad" id="cl-tabwrap" hidden><div id="cl-tab"></div></div>
+      <div id="cl-ov">
+        ${alerts ? `<div class="hv-alerts">${alerts}</div>` : ''}
+        <div class="hv-two cl-top">
+          <div class="card card-pad"><h3 class="hv-h">Thông tin lịch học</h3>
+            <div class="cl-facts">
+              <div><span>Bắt đầu</span><b>${I.start ? `${dowOf(I.start.slice(0, 10))} ${fmtDate(I.start)}` : '—'}</b></div>
+              <div><span>Kết thúc</span><b>${I.end ? `${dowOf(I.end.slice(0, 10))} ${fmtDate(I.end)}` : '—'}</b></div>
+              <div><span>Buổi tiếp theo</span><b>${I.next ? hvDT(I.next) : '—'}</b></div>
+              <div><span>Tổng số buổi</span><b>${I.sessions}</b></div>
+              <div><span>Đã học</span><b class="c-blue">${I.done}</b></div>
+              <div><span>Sắp tới</span><b class="c-green">${I.upcoming}</b></div>
+              ${I.waiting ? `<div><span>Chờ gán GV</span><b class="c-red">${I.waiting}</b></div>` : ''}
+              ${I.unscheduled ? `<div><span>Chưa lên lịch</span><b class="c-red">${I.unscheduled}</b></div>` : ''}
+              ${I.cancelled ? `<div><span>Đã huỷ</span><b class="muted">${I.cancelled}</b></div>` : ''}
+            </div>
+            <h4 class="cl-sub">Lịch trong tuần${d.weekly.some(w => w.derived) ? ' <span class="small muted" style="font-weight:400">(theo các buổi đã xếp)</span>' : ''}</h4>
+            ${d.weekly.length ? `<div class="hv-week">${d.weekly.map(w => `<div class="hv-wrow"><span class="hv-dow">${w.dow}</span><div><b>${w.start} – ${w.end}</b><div class="small">${w.teacher ? 'GV ' + esc(w.teacher) : w.teacher_id ? 'GV #' + w.teacher_id : '<span class="c-red">Chưa gán GV</span>'}</div></div></div>`).join('')}</div>` : emptyState('Lớp chưa có lịch')}
+          </div>
+          <div class="cl-side">
+          <div class="card card-pad"><h3 class="hv-h">Học viên <span class="n-badge">${d.students.length}</span></h3>
+            ${d.students.length ? `<div class="cl-list">${d.students.map(r => `<div class="cl-row"><div style="min-width:0"><a href="javascript:void 0" data-hv="${r.user_id}"><b>${esc(r.name || '—')}</b></a> <span class="small muted">· ${esc(r.username)} · ID ${r.user_id}</span></div>
+              <div class="small muted" style="white-space:nowrap">Đã học ${r.done} · sắp tới ${r.upcoming}${r.off ? ` · <b class="c-red">xin nghỉ ${r.off}</b>` : ''}</div></div>`).join('')}</div>` : emptyState('Lớp chưa có HV')}
+            ${d.unpaid.length ? `<p class="small" style="margin:10px 0 0"><b class="c-red">${d.unpaid.length} HV chưa thanh toán:</b> ${d.unpaid.map(u => `<a href="javascript:void 0" data-hv="${u.user_id}">${esc(u.name || u.username)}</a>`).join(', ')}</p>` : ''}
+          </div>
+          <div class="card card-pad"><h3 class="hv-h">Giáo viên <span class="n-badge">${d.teachers.length}</span></h3>
+            ${d.teachers.length ? `<div class="cl-list">${d.teachers.map(r => `<div class="cl-row"><div style="min-width:0"><a href="javascript:void 0" data-gv="${r.teacher_id}"><b>${esc(r.name || '#' + r.teacher_id)}</b></a>
+                ${r.in_schedule ? `<span class="badge green">${esc(d.weekly.filter(w => w.teacher_id === r.teacher_id).map(w => `${w.dow} ${w.start}`).join(', '))}</span>` : '<span class="badge">Dạy thay / trước đây</span>'}
+                ${r.term ? `<span class="badge red">Dừng hợp tác từ ${fmtDate(r.term.date)}</span>` : ''}</div>
+              <div class="small muted" style="white-space:nowrap">Đã dạy ${r.done} · sắp tới ${r.upcoming}${r.next ? ` · tiếp theo ${fmtDate(r.next).slice(0, 5)}` : ''}</div></div>`).join('')}</div>`
+              : `<p class="small c-red" style="margin:0">Lớp chưa được gán giáo viên${I.waiting ? ` — ${I.waiting} buổi đang chờ GV` : ''}.</p>`}
+          </div>
+          </div>
+        </div>
+        <div style="margin-top:16px">
+          <div class="card card-pad"><h3 class="hv-h">Buổi học gần diễn ra <span class="small muted" style="font-weight:400">· đến ${dowOf(weekEnd)} ${fmtDate(weekEnd).slice(0, 5)}</span></h3>
+            ${soon.length ? `<div class="hv-up">${soon.map(s => `<div class="hv-urow ${s.leave || s.term ? 'warn' : ''}"><div class="hv-udate"><b>${fmtDate(s.start).slice(0, 5)}</b><span>${dowOf(s.start.slice(0, 10))}</span></div>
+              <div><b>${hvTime(s)}</b> ${esc(s.sub)}<div class="small muted">GV ${esc(s.teacher || 'chưa gán')} · ${s.joined} HV</div>${flags(s) ? `<div class="hv-flags">${flags(s)}</div>` : ''}</div></div>`).join('')}</div>`
+              : emptyState(upcoming.length ? `Tuần này không còn buổi — buổi tiếp theo ${dowOf(upcoming[0].start.slice(0, 10))} ${fmtDate(upcoming[0].start)} ${upcoming[0].start.slice(11, 16)}` : 'Không có buổi sắp tới')}
+          </div>
+        </div>
+      </div>`;
+    const tab = $('#cl-tab', out);
+    const paintSess = (f = 'all') => {
+      const rows = S.filter(x => f === 'all' || (f === 'up' ? upcoming.includes(x) : f === 'warn' ? x.leave || x.term : f === 'off' ? x.hv_off : x.status_text === f));
+      tab.innerHTML = `<div class="seg" id="cl-lf" style="margin-bottom:12px">
+          ${[['all', 'Tất cả'], ['up', 'Sắp tới'], ['warn', `GV nghỉ / dừng (${warn.length})`], ['off', `Có HV xin nghỉ (${S.filter(x => x.hv_off).length})`], ['Hoàn thành', 'Đã học'], ['Đã huỷ', 'Đã huỷ'], ['Chưa lên lịch', 'Chưa lên lịch']].map(([k, l]) => `<button data-f="${k}" class="${k === f ? 'active' : ''}">${l}</button>`).join('')}
+        </div><div id="cl-lt"></div>`;
+      dataTable($('#cl-lt', tab), rows, [
+        { label: 'Buổi', render: r => `<b>${esc(r.sub || r.title)}</b>` },
+        { label: 'Thời gian', render: r => r.start ? hvDT(r.start) + (r.end ? ` – ${r.end.slice(11, 16)}` : '') : '<span class="muted">Chưa xếp</span>' },
+        { label: 'Trạng thái', render: r => hvBadge(r.status_text) },
+        { label: 'Giáo viên', render: r => esc(r.teacher || '—') },
+        { label: 'Sĩ số', cls: 'num', render: r => r.joined },
+        { label: 'Ghi chú', render: r => flags(r) ? `<div class="hv-flags">${flags(r)}</div>` : '' },
+        { label: 'Mã buổi', render: r => `<span class="small muted">${r.id}</span>` },
+      ], { pageSize: 20, empty: 'Không có buổi nào' });
+      $('#cl-lf', tab).onclick = e => { const b = e.target.closest('[data-f]'); if (b) paintSess(b.dataset.f); };
+    };
+    const paintStu = () => {
+      tab.innerHTML = `<div id="cl-st"></div>${d.unpaid.length ? `<h3 class="hv-h" style="margin-top:18px">HV chưa thanh toán (${d.unpaid.length})</h3><div id="cl-up"></div>` : ''}`;
+      dataTable($('#cl-st', tab), d.students, [
+        { label: 'ID', render: r => `<b>${r.user_id}</b>` },
+        { label: 'Học viên', render: r => `<a href="javascript:void 0" data-hv="${r.user_id}"><b>${esc(r.name || '—')}</b></a><div class="small muted">${esc(r.username)}</div>` },
+        { label: 'Email', render: r => `<span class="small">${esc(r.email)}</span>` },
+        { label: 'Buổi đã học', cls: 'num', render: r => r.done },
+        { label: 'Buổi sắp tới', cls: 'num', render: r => r.upcoming },
+        { label: 'Tổng buổi có tên', cls: 'num', render: r => r.total },
+        { label: 'Đã xin nghỉ', cls: 'num', render: r => r.off ? `<b class="c-red">${r.off}</b>` : '0' },
+      ], { pageSize: 50, empty: 'Lớp chưa có HV' });
+      if (d.unpaid.length) dataTable($('#cl-up', tab), d.unpaid, [
+        { label: 'ID', render: r => `<b>${r.user_id}</b>` },
+        { label: 'Học viên', render: r => `<a href="javascript:void 0" data-hv="${r.user_id}"><b>${esc(r.name || '—')}</b></a><div class="small muted">${esc(r.username)}</div>` },
+      ]);
+    };
+    const paintTea = () => dataTable(tab, d.teachers, [
+      { label: 'Giáo viên', render: r => `<a href="javascript:void 0" data-gv="${r.teacher_id}"><b>${esc(r.name || '#' + r.teacher_id)}</b></a><div class="small muted">ID ${r.teacher_id}</div>` },
+      { label: 'Lịch cố định', render: r => r.in_schedule ? `<span class="badge green">${esc(d.weekly.filter(w => w.teacher_id === r.teacher_id).map(w => `${w.dow} ${w.start}`).join(', '))}</span>` : '<span class="small muted">Dạy thay / trước đây</span>' },
+      { label: 'Buổi đã dạy', cls: 'num', render: r => r.done },
+      { label: 'Buổi sắp tới', cls: 'num', render: r => r.upcoming },
+      { label: 'Buổi tiếp theo', render: r => r.next ? hvDT(r.next) : '—' },
+      { label: 'Dạy từ → đến', render: r => r.first ? `${fmtDate(r.first)} → ${fmtDate(r.last)}` : '—' },
+      { label: 'Dừng hợp tác', render: r => r.term ? `<span class="badge red">Từ ${fmtDate(r.term.date)} · ${esc(r.term.status_text)}</span>` : '' },
+    ], { empty: 'Lớp chưa được gán giáo viên' });
+    const paint = t => {
+      $$('#cl-tabs button', out).forEach(b => b.classList.toggle('active', b.dataset.t === t));
+      $('#cl-ov', out).hidden = t !== 'ov'; $('#cl-tabwrap', out).hidden = t === 'ov';
+      if (t !== 'ov') ({ sess: paintSess, stu: paintStu, tea: paintTea })[t]();
+    };
+    $('#cl-tabs', out).onclick = e => { const b = e.target.closest('[data-t]'); if (b) paint(b.dataset.t); };
+    // bấm tên HV / GV → mở sang tab Tra cứu HV / GV
+    out.onclick = e => {
+      const h = e.target.closest('[data-hv]'), g = e.target.closest('[data-gv]');
+      if (h) { e.preventDefault(); store.set('hv_q', h.dataset.hv); window.iclGo?.('hv'); }
+      if (g) { e.preventDefault(); store.set('gv_q', g.dataset.gv); window.iclGo?.('gv'); }
+    };
+    paint('ov');
+    $('#cl-back', out)?.addEventListener('click', () => search($('#cl-q', v).value));
+    $('#cl-reload', out).onclick = () => detail(cid, list);
+  };
+  $('#cl-form', v).onsubmit = e => { e.preventDefault(); search($('#cl-q', v).value); };
+  if (q0) search(q0); else $('#cl-q', v).focus();
+}
+
 /* Tra cứu Admin ICL: 2 tab Tra cứu HV · Tra cứu GV (dữ liệu trực tiếp từ Admin ICL, chỉ đọc) */
 async function pageICL(v) {
-  let t = store.get('icl_tab') === 'gv' ? 'gv' : 'hv';
+  let t = ['gv', 'cl'].includes(store.get('icl_tab')) ? store.get('icl_tab') : 'hv';
   v.innerHTML = pageHead('Tra cứu Admin ICL', 'Dữ liệu lấy trực tiếp từ Admin ICL (chỉ đọc).') + `
-    <div class="doc-tabs" id="icl-tabs" role="tablist"><button role="tab" data-t="hv">Tra cứu HV</button><button role="tab" data-t="gv">Tra cứu GV</button></div>
+    <div class="doc-tabs" id="icl-tabs" role="tablist"><button role="tab" data-t="hv">Tra cứu HV</button><button role="tab" data-t="gv">Tra cứu GV</button><button role="tab" data-t="cl">Tra cứu lớp</button></div>
     <div id="icl-body"></div>`;
   const show = () => {
     $$('#icl-tabs [data-t]', v).forEach(b => b.classList.toggle('active', b.dataset.t === t));
-    (t === 'gv' ? pageGV : pageHV)($('#icl-body', v));
+    ({ hv: pageHV, gv: pageGV, cl: pageClass })[t]($('#icl-body', v));
   };
+  window.iclGo = tab => { t = tab; store.set('icl_tab', t); show(); };
   $('#icl-tabs', v).onclick = e => { const b = e.target.closest('[data-t]'); if (!b || b.dataset.t === t) return; t = b.dataset.t; store.set('icl_tab', t); show(); };
   show();
 }
