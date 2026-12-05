@@ -1305,16 +1305,16 @@ async function refreshPipNav() {
 /* =========================================================
    Tra cứu học viên — dữ liệu trực tiếp từ Admin ICL (chỉ đọc)
    ========================================================= */
-const hvStatusCls = t => ({ 'HV xin nghỉ': 'accent', 'Hoàn thành': 'green', 'Đã lên lịch': 'blue', 'Đã huỷ': 'red', 'Chưa lên lịch': 'amber', 'Chờ giáo viên': 'amber', 'Không có buổi': 'red' })[t] || '';
-const hvSt = s => s.gap ? 'Chưa lên lịch' : s.status_text;
+const hvStatusCls = t => ({ 'HV xin nghỉ': 'accent', 'Hoàn thành': 'green', 'Đã lên lịch': 'blue', 'Đã huỷ': 'red', 'Chưa lên lịch': 'amber', 'Ca học chưa đặt lịch': 'amber', 'Chờ giáo viên': 'amber', 'Không có buổi': 'red' })[t] || '';
+const hvSt = s => s.gap ? 'Ca học chưa đặt lịch' : s.status_text;
 const hvBadge = t => `<span class="badge ${hvStatusCls(t)}">${esc(t || '—')}</span>`;
 const hvDT = s => s ? `${dowOf(s.slice(0, 10))} ${fmtDate(s)} <b>${s.slice(11, 16)}</b>` : '—';
 const hvTime = s => s.start ? `${s.start.slice(11, 16)} – ${(s.end || '').slice(11, 16)}` : 'Chưa xếp giờ';
-const hvGap = () => '';
+const hvGap = s => s.gap ? ' <span class="muted small">· không có buổi theo lịch cố định</span>' : '';
 const hvWhat = s => (s.kind === '1-N' ? `${esc(s.title)}${s.sub ? ` <span class="muted">· ${esc(s.sub)}</span>` : ''}` : `${esc(s.subject || 'Buổi 1-1')}${s.trial ? ' <span class="badge amber">Trial</span>' : ''}`) + hvGap(s);
 /* cảnh báo GV nghỉ / dừng hợp tác gắn trên từng buổi */
 const hvLeaveDays = l => l.from === l.to ? fmtDate(l.from).slice(0, 5) : `${fmtDate(l.from).slice(0, 5)}–${fmtDate(l.to).slice(0, 5)}`;
-const hvGV = s => `${esc(s.teacher || '—')}${s.leave ? ` <span class="c-red" title="${esc(s.leave.reason || '')}">- GV có đơn nghỉ ${hvLeaveDays(s.leave)}${s.moved ? ' · buổi đã bị gỡ lịch' : ''}</span>` : ''}`;
+const hvGV = s => `${esc(s.teacher || '—')}${s.leave ? ` <span class="c-red" title="${esc(s.leave.reason || '')}">- GV có đơn nghỉ từ ngày ${fmtDate(s.leave.from).slice(0, 5)} đến ngày ${fmtDate(s.leave.to).slice(0, 5)}${s.moved ? ' · buổi đã bị gỡ lịch' : ''}</span>` : ''}`;
 const hvFlags = (s, inl) => (s.leave && !inl ? `<span class="badge red" title="${esc(s.leave.reason || '')}">${icon('alert')} ${esc(s.leave.label)} · ${esc(s.leave.teacher)} nghỉ ${hvLeaveDays(s.leave)}${s.moved ? ' · buổi đã bị gỡ lịch' : ''}</span>` : '')
   + (s.term ? `<span class="badge red">${icon('alert')} GV dừng hợp tác từ ${fmtDate(s.term.date)} (${esc(s.term.status_text)})</span>` : '')
   + (s.hv_leave ? `<span class="badge accent" title="${esc(s.hv_leave.comment || '')}">HV xin nghỉ · đơn #${s.hv_leave.request_id} tạo ${esc(znsTime(s.hv_leave.created))}${s.hv_leave.moved_to ? ` · buổi đã xếp lại vào ${esc(hvDT(s.hv_leave.moved_to).replace(/<[^>]+>/g, ''))}` : ''}</span>` : '');
@@ -1330,7 +1330,13 @@ const loadShotLib = () => window.html2canvas ? Promise.resolve() : new Promise((
 });
 async function znsShot(el) {
   await loadShotLib();
-  const c = await window.html2canvas(el, { backgroundColor: '#ffffff', scale: 2, logging: false });
+  // luôn chụp bố cục desktop (2 cột, rộng 1280px) — kể cả trên điện thoại: chụp bản sao đặt ngoài màn hình
+  const box = document.createElement('div');
+  box.className = 'zns-wide'; box.style.cssText = 'position:fixed;left:-10000px;top:0;width:1280px;z-index:-1';
+  box.appendChild(el.cloneNode(true)); document.body.appendChild(box);
+  let c;
+  try { c = await window.html2canvas(box.firstChild, { backgroundColor: '#ffffff', scale: 2, logging: false, windowWidth: 1400, width: 1280 }); }
+  finally { box.remove(); }
   return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('Không tạo được ảnh')), 'image/png'));
 }
 const znsDT = t => t ? `${fmtDate(t.slice(0, 10))} ${t.slice(11)}` : '—';

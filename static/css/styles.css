@@ -1031,3 +1031,6 @@ body.ro-page [data-edit-s] { pointer-events: none; }
   .zns-shot { padding: 10px; }
   .zd-grid { grid-template-columns: 1fr; }
 }
+/* bản sao để chụp ảnh ZNS: luôn bố cục desktop */
+.zns-wide .zns-shot { padding: 16px 20px !important; }
+.zns-wide .zd-grid { grid-template-columns: 1fr 1fr !important; gap: 20px; }
