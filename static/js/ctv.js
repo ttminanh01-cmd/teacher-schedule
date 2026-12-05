@@ -339,7 +339,7 @@ async function pageAvailability(v) {
    4. Lịch team theo ngày
    ========================================================= */
 async function pageTeam(v) {
-  let day = new Date(), mode = store.get('team_mode') || 'day';
+  let day = new Date(), mode = store.get('team_mode') === 'week' ? 'week' : 'day';
   const isMon = p => /monitor/i.test(p.position || '');
   const sortP = (a, b) => isMon(b) - isMon(a) || a.start.localeCompare(b.start) || a.username.localeCompare(b.username);
   const tags = (p, sh) => `${isMon(p) ? ' <span class="tag-mon">Monitor</span>' : ''}${p.shift_code !== sh.code ? ` <span class="tag-mon">${esc(shortShift(p.shift_code))}</span>` : ''}`;
@@ -354,10 +354,12 @@ async function pageTeam(v) {
     </div><div id="body">${loading()}</div>`;
 
   const loadDay = async () => {
-    const list = await api('/team-day', { query: { day: ymd(day) } });
-    if (!list.length) { $('#body').innerHTML = `<div class="card">${emptyState('Không có ai được xếp ca trong ngày này')}</div>`; return; }
+    const [list, dv] = await Promise.all([api('/team-day', { query: { day: ymd(day) } }), api('/duty-spec', { query: { start: ymd(day), days: 1 } }).catch(() => ({ days: {} }))]);
+    const spec = dv.days[ymd(day)] ? `<div class="card duty-card" style="margin-bottom:16px"><div class="card-head"><h2>Chuyên viên trực</h2></div>
+      <div class="duty-cv">${DUTY_SHIFTS.filter(sh => dutyCell(dv.days, ymd(day), sh)).map(sh => `<div><span class="duty-sh">${sh}</span> ${dutyWho(dutyCell(dv.days, ymd(day), sh))}</div>`).join('')}</div></div>` : '';
+    if (!list.length) { $('#body').innerHTML = spec + `<div class="card">${emptyState('Không có ai được xếp ca trong ngày này')}</div>`; return; }
     // mỗi ca 1 hàng chung tất cả CTV; người trực Monitor có nhãn; ca tối gãy nằm chung ca Tối
-    $('#body').innerHTML = mainShifts().map(sh => {
+    $('#body').innerHTML = spec + mainShifts().map(sh => {
       const inShift = list.filter(s => shiftGroup(s.shift_code) === sh.code).sort(sortP);
       if (!inShift.length) return '';
       return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>${esc(sh.name)} <span class="muted" style="font-weight:400">${sh.start}–${sh.end}</span></h2><span class="badge">${inShift.length} người</span></div>
@@ -370,8 +372,11 @@ async function pageTeam(v) {
   const loadWeek = async () => {
     const ws = mondayOf(day), days = Array.from({ length: 7 }, (_, i) => ymd(addDays(ws, i)));
     $('#range').textContent = `${fmtDate(days[0])} – ${fmtDate(days[6])}`;
-    const list = await api('/team-week', { query: { start: days[0] } });
-    if (!list.length) { $('#body').innerHTML = `<div class="card">${emptyState('Tuần này chưa có lịch trực')}</div>`; return; }
+    const [list, dv] = await Promise.all([api('/team-week', { query: { start: days[0] } }), api('/duty-spec', { query: { start: days[0], days: 7 } }).catch(() => ({ days: {} }))]);
+    const hasSpec = days.some(d => dv.days[d]);
+    if (!list.length && !hasSpec) { $('#body').innerHTML = `<div class="card">${emptyState('Tuần này chưa có lịch trực')}</div>`; return; }
+    const specRow = hasSpec ? `<tr class="duty-cvrow"><th class="tw-shift">Chuyên viên</th>${days.map(d => `<td class="${d === todayStr() ? 'tw-today' : ''}">${dv.days[d]
+      ? DUTY_SHIFTS.map(sh => { const L = dutyCell(dv.days, d, sh); return L ? `<div class="duty-cvl"><span class="duty-sh">${sh}</span> ${dutyWho(L)}</div>` : ''; }).join('') : '<span class="muted small">—</span>'}</td>`).join('')}</tr>` : '';
     const cell = (d, sh) => {
       const ps = list.filter(s => s.date === d && shiftGroup(s.shift_code) === sh.code).sort(sortP);
       return ps.length ? ps.map(p => `<div class="tw-p ${p.user_id === App.user.id ? 'me' : ''}" title="${esc(p.name)} · ${esc(p.position || '')}">
@@ -380,7 +385,7 @@ async function pageTeam(v) {
     };
     $('#body').innerHTML = `<div class="card"><div class="table-wrap"><table class="table tw">
       <thead><tr><th></th>${days.map(d => `<th class="${d === todayStr() ? 'tw-today' : ''}">${dowOf(d)}<br><b>${fmtDM(d)}</b></th>`).join('')}</tr></thead>
-      <tbody>${mainShifts().map(sh => `<tr><th class="tw-shift">${esc(sh.name.replace(/^ca\s+/i, ''))}<br><span class="muted small">${sh.start}–${sh.end}</span></th>
+      <tbody>${specRow}${mainShifts().map(sh => `<tr><th class="tw-shift">${esc(sh.name.replace(/^ca\s+/i, ''))}<br><span class="muted small">${sh.start}–${sh.end}</span></th>
         ${days.map(d => `<td class="${d === todayStr() ? 'tw-today' : ''}">${cell(d, sh)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
       <p class="small muted" style="margin-top:8px">Tên của bạn được tô màu. Giờ nhỏ bên dưới tên là giờ làm khác giờ chuẩn của ca (ca gãy, vào muộn…).</p>`;
   };

@@ -74,7 +74,7 @@ def current_user(request: Request, authorization: str = Header(default=""), con=
 # chỉ được GHI ở QC CTV + Lỗi QC (và "Xem như CTV"). Chấm công, đổi ca, duyệt lịch, nhật ký hệ thống: chỉ admin.
 SUB_READ = ("/api/admin/dashboard", "/api/admin/users", "/api/admin/catalog", "/api/admin/availability", "/api/admin/schedules",
             "/api/admin/week", "/api/admin/month", "/api/admin/salary", "/api/admin/qc", "/api/admin/pip",
-            "/api/admin/docs", "/api/admin/handbook", "/api/admin/zalo")
+            "/api/admin/docs", "/api/admin/handbook", "/api/admin/zalo", "/api/admin/duty-pay")
 SUB_WRITE = ("/api/admin/qc", "/api/admin/pip", "/api/admin/view-as", "/api/admin/handbook/edits", "/api/admin/zalo")
 STAFF = ("admin", "subadmin")
 
@@ -342,6 +342,91 @@ def team_day(day: str, team_id: int | None = None, u=Depends(current_user), con=
         q += " AND p.team_id=?"
         args.append(team_id)
     return rows(con.execute(q + " ORDER BY s.start, p.id, u.username", args))
+
+
+# ----- lịch trực chuyên viên (admin dán từ Google Sheet; CTV chỉ xem). Lưu settings.duty_spec =
+# {"days": {"YYYY-MM-DD": {"Sáng"|"Chiều"|"Tối": [{"pos": vị trí, "who": tên (có thể nhiều dòng)}]}}, "updated_at", "updated_by"}
+DUTY_SHIFTS = ("Sáng", "Chiều", "Tối")
+
+
+def _duty(con) -> dict:
+    try:
+        d = json.loads(db.get_setting(con, "duty_spec", "") or "{}")
+    except ValueError:
+        d = {}
+    d.setdefault("days", {})
+    return d
+
+
+@app.get("/api/duty-spec")
+def duty_spec(start: str, days: int = 7, u=Depends(current_user), con=Depends(get_con)):
+    try:
+        d0 = date.fromisoformat(start)
+    except ValueError:
+        err("Ngày không hợp lệ")
+    d = _duty(con)
+    want = {(d0 + timedelta(days=i)).isoformat() for i in range(max(1, min(days, 62)))}
+    keys = sorted(d["days"])
+    return {"days": {k: v for k, v in d["days"].items() if k in want}, "min": keys[0] if keys else None,
+            "max": keys[-1] if keys else None, "updated_at": d.get("updated_at"), "updated_by": d.get("updated_by")}
+
+
+@app.post("/api/admin/duty-spec")
+def duty_spec_save(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con)):
+    """Ghi đè các ngày có trong bản dán (ngày không có trong bản dán giữ nguyên)."""
+    clean = {}
+    for k, v in (body.get("days") or {}).items():
+        try:
+            date.fromisoformat(k)
+        except ValueError:
+            err(f"Ngày không hợp lệ: {k}")
+        day = {}
+        for sh in DUTY_SHIFTS:
+            L = [{"pos": str(x.get("pos") or "")[:80], "who": str(x.get("who") or "")[:300]}
+                 for x in (v or {}).get(sh) or [] if isinstance(x, dict) and str(x.get("who") or "").strip()]
+            if L:
+                day[sh] = L
+        clean[k] = day
+    if not clean:
+        err("Không có ngày nào trong dữ liệu dán")
+    d = _duty(con)
+    for k, v in clean.items():          # ngày trống vẫn giữ ({}) → biết ngày đó nằm trong lịch (ca Tối mặc định AnhTTM2)
+        d["days"][k] = v
+    d["updated_at"], d["updated_by"] = now_str(), u["name"]
+    db.set_setting(con, "duty_spec", json.dumps(d, ensure_ascii=False))
+    ks = sorted(clean)
+    log(con, u, f"Cập nhật lịch trực chuyên viên {ks[0]} → {ks[-1]} ({len(ks)} ngày)")
+    return {"ok": True, "days": len(ks)}
+
+
+@app.get("/api/admin/duty-pay")
+def duty_pay(ym: str, u=Depends(admin_user), con=Depends(get_con)):
+    if not re.fullmatch(r"\d{4}-\d{2}", ym or ""):
+        err("Tháng không hợp lệ")
+    try:
+        return json.loads(db.get_setting(con, f"duty_pay_{ym}", "") or "{}")
+    except ValueError:
+        return {}
+
+
+@app.post("/api/admin/duty-pay")
+def duty_pay_save(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con)):
+    """Bảng lương chuyên viên tháng ym: {key: {name, Sáng, Chiều, Tối}} (giờ) — admin chỉnh tay rồi lưu."""
+    ym = body.get("ym") or ""
+    if not re.fullmatch(r"\d{4}-\d{2}", ym):
+        err("Tháng không hợp lệ")
+    data = {}
+    for k, v in (body.get("data") or {}).items():
+        if not isinstance(v, dict):
+            continue
+        try:
+            data[str(k)[:60]] = {"name": str(v.get("name") or k)[:60],
+                                 **{sh: max(0.0, min(500.0, float(v.get(sh) or 0))) for sh in DUTY_SHIFTS}}
+        except (TypeError, ValueError):
+            err(f"Số giờ không hợp lệ ({k})")
+    db.set_setting(con, f"duty_pay_{ym}", json.dumps({"data": data, "updated_at": now_str(), "updated_by": u["name"]}, ensure_ascii=False))
+    log(con, u, f"Lưu lương chuyên viên {ym} ({len(data)} người)")
+    return {"ok": True}
 
 
 # ----- đổi ca
@@ -2640,11 +2725,15 @@ def root():
     return RedirectResponse("/ctv")
 
 
+# HTML trang luôn hỏi lại server (ETag) → đổi ?v=N là trình duyệt / iframe lấy JS mới ngay
+NO_CACHE = {"Cache-Control": "no-cache"}
+
+
 @app.get("/ctv")
 def ctv_page():
-    return FileResponse(os.path.join(STATIC, "ctv.html"))
+    return FileResponse(os.path.join(STATIC, "ctv.html"), headers=NO_CACHE)
 
 
 @app.get("/admin")
 def admin_page():
-    return FileResponse(os.path.join(STATIC, "admin.html"))
+    return FileResponse(os.path.join(STATIC, "admin.html"), headers=NO_CACHE)

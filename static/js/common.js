@@ -575,3 +575,181 @@ function donut(parts) {
   return `<div class="donut-wrap"><svg viewBox="0 0 120 120" style="width:140px;height:140px;transform:rotate(-90deg)">${arcs}</svg>
     <div class="donut-legend">${parts.map(p => `<div><i style="background:${p.color}"></i>${p.label}: <b>${p.value}</b></div>`).join('')}</div></div>`;
 }
+
+/* =========================================================
+   Lịch trực chuyên viên — admin dán (Ctrl+V) từ Google Sheet, CTV xem (dùng chung admin + CTV)
+   Bản dán: 1 hàng ngày (28/09, 1/10…), các hàng ca có ô "Tối" / "Sáng" / "Chiều" (+ Vị trí), mỗi cột là 1 ngày.
+   ========================================================= */
+const DUTY_SHIFTS = ['Sáng', 'Chiều', 'Tối'];
+const DUTY_DEFAULT_TOI = 'AnhTTM2';     // ca Tối không ai trực → AnhTTM2
+const DUTY_HOURS = 2;                   // mỗi người trong 1 ca = 2 giờ (tính lương)
+const DUTY_RATE = 25000;                // đơn giá chuyên viên: 25.000đ / giờ
+// ca của 1 ngày (ngày nằm trong lịch đã dán mà ca Tối trống → AnhTTM2)
+const dutyCell = (days, d, sh) => { const D = days[d]; if (!D) return null; return D[sh] || (sh === 'Tối' ? [{ pos: '', who: DUTY_DEFAULT_TOI, def: true }] : null); };
+// tên chuyên viên trong 1 ô: "Nganpt2 ( 18-20h)\nBichdn (20h-22h)", "bichdn/trangnt22", "trangnt22 Yenlt5 (ghi chú)"
+const dutyNames = who => String(who || '').replace(/\([^)]*\)?/g, ' ').split(/[\s\/,;+&]+/).filter(x => /^[a-z]+\d*$/i.test(x) && x.length >= 4);
+function parseTSV(text) {          // TSV của Google Sheets: ô nhiều dòng nằm trong "…" ("" = dấu ")
+  const rows = [[]]; let cell = '', q = false;
+  const t = text.replace(/\r\n?/g, '\n');
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (c === '"') { if (t[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"' && cell === '') q = true;
+    else if (c === '\t') { rows[rows.length - 1].push(cell); cell = ''; }
+    else if (c === '\n') { rows[rows.length - 1].push(cell); cell = ''; rows.push([]); }
+    else cell += c;
+  }
+  rows[rows.length - 1].push(cell);
+  return rows.filter(r => r.some(x => x.trim()));
+}
+function parseDutyPaste(text) {
+  const rows = parseTSV(text), DM = /^\s*(\d{1,2})\/(\d{1,2})\s*$/;
+  const hi = rows.findIndex(r => r.filter(x => DM.test(x)).length >= 3);
+  if (hi < 0) throw new Error('Không thấy hàng ngày (dạng 28/09, 1/10…) trong dữ liệu dán');
+  // năm: lấy từ tiêu đề "tháng 10/26" nếu có, không thì năm hiện tại; qua tháng 12 → 1 thì sang năm
+  const tm = text.match(/th[áa]ng\s*(\d{1,2})\s*\/\s*(\d{2,4})/i);
+  let year = tm ? (+tm[2] < 100 ? 2000 + +tm[2] : +tm[2]) : new Date().getFullYear();
+  const cols = []; let prevM = 0;
+  rows[hi].forEach((x, ci) => {
+    const m = x.match(DM); if (!m) return;
+    const dd = +m[1], mm = +m[2];
+    if (!prevM && tm && mm - +tm[1] > 6) year--;          // tiêu đề tháng 1 nhưng cột đầu là tháng 12 năm trước
+    if (prevM && mm < prevM) year++;
+    prevM = mm;
+    cols.push({ ci, date: `${year}-${pad(mm)}-${pad(dd)}` });
+  });
+  const norm = s => foldVi(s).trim();
+  const SH = { sang: 'Sáng', chieu: 'Chiều', toi: 'Tối' };
+  const days = {}; cols.forEach(c => { days[c.date] = {}; });
+  let found = 0, filled = 0;
+  rows.forEach((r, ri) => {
+    if (ri <= hi) return;
+    const first = cols[0].ci;
+    let sh = null, si = -1;
+    for (let i = 0; i < first; i++) { const k = norm(r[i] || ''); if (SH[k]) { sh = SH[k]; si = i; break; } }
+    if (!sh) return;
+    found++;
+    const pos = r.slice(si + 1, first).map(x => x.trim()).filter(Boolean).join(' ') || '';
+    cols.forEach(c => {
+      const who = (r[c.ci] || '').split('\n').map(x => x.trim()).filter(Boolean).join('\n');
+      if (who) { (days[c.date][sh] ||= []).push({ pos, who }); filled++; }
+    });
+  });
+  if (!found) throw new Error('Không thấy hàng ca nào (ô ghi "Sáng" / "Chiều" / "Tối")');
+  const ds = Object.keys(days).sort();
+  return { days, from: ds[0], to: ds[ds.length - 1], n: ds.length, filled, rows: found };
+}
+const dutyWho = L => (L || []).map(x => x.def ? `${esc(x.who)} <span class="muted small">(mặc định)</span>` : esc(x.who).replace(/\n/g, '<br>')).join('<br>');
+function dutyWeekHTML(days, dates, ym) {
+  const today = todayStr(), out = d => ym && !d.startsWith(ym);
+  const table = `<div class="table-wrap duty-tbl"><table class="table tw">
+    <thead><tr><th></th>${dates.map(d => `<th class="${d === today ? 'tw-today' : ''} ${out(d) ? 'duty-out' : ''}">${dowOf(d)}<br><b>${fmtDM(d)}</b></th>`).join('')}</tr></thead>
+    <tbody>${DUTY_SHIFTS.map(sh => `<tr><th class="tw-shift">${sh}</th>${dates.map(d => {
+      const L = out(d) ? null : dutyCell(days, d, sh); return `<td class="${d === today ? 'tw-today' : ''} ${out(d) ? 'duty-out' : ''}">${L ? `<div class="duty-who">${dutyWho(L)}</div>` : ''}</td>`;
+    }).join('')}</tr>`).join('')}</tbody></table></div>`;
+  // điện thoại: mỗi ngày 1 thẻ (không cuộn ngang)
+  const list = `<div class="duty-list">${dates.filter(d => !out(d)).map(d => `<div class="duty-day ${d === today ? 'today' : ''}"><div class="duty-dh">${dowOf(d)} <b>${fmtDM(d)}</b>${d === today ? ' <span class="badge blue">Hôm nay</span>' : ''}</div>
+    ${DUTY_SHIFTS.filter(sh => dutyCell(days, d, sh)).map(sh => `<div class="duty-row"><span class="duty-sh">${sh}</span><span>${dutyWho(dutyCell(days, d, sh))}</span></div>`).join('')}</div>`).join('')}</div>`;
+  return table + list;
+}
+// cả tháng: mỗi tuần (T2–CN) 1 bảng; ngày ngoài tháng để trống
+function dutyMonthHTML(days, ym) {
+  const [y, m] = ym.split('-').map(Number), first = new Date(y, m - 1, 1), last = new Date(y, m, 0);
+  let wk = mondayOf(first), out = '';
+  while (wk <= last) {
+    const dates = Array.from({ length: 7 }, (_, i) => ymd(addDays(wk, i)));
+    out += `<div class="duty-week">${dutyWeekHTML(days, dates, ym)}</div>`;
+    wk = addDays(wk, 7);
+  }
+  return out;
+}
+function dutySpecView(box, { canImport = false } = {}) {
+  let ym = ymOf(new Date());
+  box.innerHTML = `<div class="filters">
+      <button class="btn btn-icon" data-m="-1" aria-label="Tháng trước">${icon('chevL')}</button>
+      <button class="btn" data-m="0">Tháng này</button>
+      <button class="btn btn-icon" data-m="1" aria-label="Tháng sau">${icon('chevR')}</button>
+      <strong class="duty-range" style="margin-left:4px"></strong><span style="flex:1"></span>
+      ${canImport ? `<button class="btn btn-primary" data-imp>${icon('copy')} Dán lịch tháng từ sheet (Ctrl+V)</button>` : ''}
+    </div><div class="duty-body">${loading()}</div><p class="small muted duty-meta" style="margin-top:8px"></p>`;
+  const load = async () => {
+    const [y, m] = ym.split('-').map(Number), n = new Date(y, m, 0).getDate();
+    $('.duty-range', box).textContent = fmtYM(ym);
+    $('.duty-body', box).innerHTML = loading();
+    try {
+      const r = await api('/duty-spec', { query: { start: ym + '-01', days: n } });
+      $('.duty-body', box).innerHTML = Object.keys(r.days).length ? `<div class="card">${dutyMonthHTML(r.days, ym)}</div>`
+        : `<div class="card">${emptyState(`${fmtYM(ym)} chưa có lịch trực chuyên viên` + (canImport ? ' — bấm “Dán lịch tháng từ sheet”' : ''))}</div>`;
+      $('.duty-meta', box).textContent = r.updated_at ? `Cập nhật ${fmtDate(r.updated_at.slice(0, 10))} ${r.updated_at.slice(11, 16)}${r.updated_by ? ' · ' + r.updated_by : ''}` : '';
+      const t = $('.duty-week .tw-today', box); if (t) t.closest('.duty-week').scrollIntoView({ block: 'nearest' });
+    } catch (e) { $('.duty-body', box).innerHTML = `<div class="card">${emptyState(e.message)}</div>`; }
+  };
+  box.onclick = e => {          // onclick (không addEventListener): Lịch team gọi lại hàm này trên cùng #body mỗi lần mở tab
+    const b = e.target.closest('[data-m]');
+    if (b) { const k = +b.dataset.m, [y, m] = ym.split('-').map(Number); ym = k ? ymOf(new Date(y, m - 1 + k, 1)) : ymOf(new Date()); load(); }
+    if (e.target.closest('[data-imp]')) dutyImportDialog(to => { if (to) ym = to.slice(0, 7); load(); });
+  };
+  load();
+}
+// giờ ghi trong ngoặc: "(18-20h)", "(20h-22h)", "(20-22j)", "từ 2h30- 5h30", "3 tiếng" → số giờ; không có → null
+function dutyNoteHours(note) {
+  const t = String(note || '').toLowerCase();
+  const r = t.match(/(\d{1,2})\s*(?:h|g|:)?\s*(\d{2})?\s*[-–]\s*(\d{1,2})\s*(?:h|g|j|:)?\s*(\d{2})?/);
+  if (r) { let h = (+r[3] + (+r[4] || 0) / 60) - (+r[1] + (+r[2] || 0) / 60); if (h <= 0) h += 12; if (h > 0 && h <= 12) return Math.round(h * 4) / 4; }
+  const n = t.match(/(\d+(?:[.,]\d+)?)\s*(?:tiếng|tieng|giờ|gio)/);
+  return n ? +n[1].replace(',', '.') : null;
+}
+// 1 ô → [{name, h, note}] (mỗi tên 1 ca; giờ lấy từ ngoặc ngay sau tên, không có thì DUTY_HOURS)
+function dutyEntries(x) {
+  if (x.def) return [{ name: x.who, h: DUTY_HOURS, note: 'mặc định' }];
+  const out = [], re = /([A-Za-z]+\d*)\s*(\([^)]*\)?)?/g; let m;
+  while ((m = re.exec(x.who))) {
+    if (m[1].length < 4 || !/\d/.test(m[1]) && !/^[a-z]+$/i.test(m[1])) continue;
+    if (!/^[a-z]+\d+$/i.test(m[1]) && !/^[a-z]{4,}$/i.test(m[1])) continue;
+    const nh = m[2] ? dutyNoteHours(m[2]) : null;
+    out.push({ name: m[1], h: nh ?? DUTY_HOURS, note: m[2] ? m[2].replace(/[()]/g, '').trim() : '' });
+  }
+  return out.filter(e => !/^(tiếng|tieng|xu|ly|ticket|tu)$/i.test(e.name));
+}
+function dutyMonthSummary(days, ym) {
+  const P = {};
+  Object.keys(days).filter(d => d.startsWith(ym)).sort().forEach(d => DUTY_SHIFTS.forEach(sh => (dutyCell(days, d, sh) || []).forEach(x => {
+    dutyEntries(x).forEach(e => {
+      const k = e.name.toLowerCase(), p = P[k] ||= { key: k, name: e.name, 'Sáng': 0, 'Chiều': 0, 'Tối': 0, ca: 0, list: [] };
+      if (/[A-Z]/.test(e.name) && !/[A-Z]/.test(p.name)) p.name = e.name;
+      p[sh] += e.h; p.ca++;
+      p.list.push(`${fmtDM(d)} ${sh}: ${e.h}h${e.note ? ' (' + e.note + ')' : ''}`);
+    });
+  })));
+  return Object.values(P).sort((a, b) => a.name.localeCompare(b.name));
+}
+function dutyImportDialog(done) {
+  let parsed = null;
+  const m = modal({
+    title: 'Dán lịch trực chuyên viên theo tháng', wide: true,
+    body: `<p class="small muted" style="margin-top:0">Trên Google Sheet bôi đen từ <b>hàng ngày</b> (28/09, 29/09…) đến hết các hàng <b>Tối / Sáng / Chiều</b> → Ctrl+C → bấm vào ô dưới → Ctrl+V. Ngày có trong bản dán sẽ được ghi đè, ngày khác giữ nguyên.</p>
+      <textarea class="input full" id="duty-txt" rows="5" placeholder="Bấm vào đây rồi Ctrl+V" style="font-family:monospace;font-size:12px;white-space:pre"></textarea>
+      <div id="duty-prev" style="margin-top:10px"></div>`,
+    footer: `<button class="btn" data-close>Huỷ</button><button class="btn btn-primary" id="duty-save" disabled>Lưu lịch</button>`,
+  });
+  const root = m.el || document.querySelector('.modal:last-of-type') || document;
+  const ta = $('#duty-txt', root), prev = $('#duty-prev', root), save = $('#duty-save', root);
+  const show = () => {
+    parsed = null; save.disabled = true;
+    if (!ta.value.trim()) { prev.innerHTML = ''; return; }
+    try {
+      parsed = parseDutyPaste(ta.value);
+      prev.innerHTML = `<p class="small"><b class="c-green">${icon('check')} Đọc được ${parsed.n} ngày</b> (${fmtDate(parsed.from)} – ${fmtDate(parsed.to)}) · ${parsed.rows} hàng ca · ${parsed.filled} ô có người. Xem trước:</p><div class="duty-prev">${[...new Set(Object.keys(parsed.days).map(d => d.slice(0, 7)))].map(ym => dutyMonthHTML(parsed.days, ym)).join('')}</div>`;
+      save.disabled = false;
+    } catch (e) { prev.innerHTML = `<p class="small c-red">${esc(e.message)}</p>`; }
+  };
+  ta.addEventListener('input', show);
+  ta.addEventListener('paste', () => setTimeout(show, 0));
+  setTimeout(() => ta.focus(), 50);
+  save.onclick = () => run(save, async () => {
+    const r = await api('/admin/duty-spec', { method: 'POST', body: { days: parsed.days } });
+    toast(`Đã lưu lịch trực chuyên viên ${r.days} ngày`);
+    (m.close || (() => root.querySelector('[data-close]')?.click()))();
+    done && done(parsed.from);
+  });
+}

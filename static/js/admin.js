@@ -1809,6 +1809,72 @@ async function aPIP(v) {
 }
 
 /* sub admin: xem Document đúng như CTV thấy — nhúng trang Document của CTV (ẩn menu bên đó) */
+/* Lương chuyên viên (mục riêng, tổng hợp cuối tháng): giờ Sáng / Chiều / Tối tự tính từ Lịch trực chuyên viên
+   (giờ trong ngoặc nếu có, không thì 2h/ca) — admin sửa được từng ô rồi lưu; Thành tiền = tổng giờ × 25.000đ */
+async function aDutyPay(v) {
+  let ym = ymOf(new Date()), rows = [], saved = {};
+  const canEdit = App.user.role === 'admin';
+  v.innerHTML = pageHead('Lương chuyên viên', `Tổng hợp cuối tháng từ Lịch trực chuyên viên · đơn giá ${money(DUTY_RATE)}/giờ.`,
+    `<button class="btn" id="dp-csv">${icon('download') || ''} Xuất CSV</button>${canEdit ? '<button class="btn btn-primary" id="dp-save">Lưu bảng lương</button>' : ''}`) + `
+    <div class="filters"><select class="input" id="dp-ym" style="width:auto">${monthOptions(ym, -12, 2)}</select><span class="small muted" id="dp-meta"></span></div>
+    <div id="dp-body">${loading()}</div>
+    <p class="small muted" style="margin-top:8px">Giờ tự tính: khung giờ ghi trong ngoặc ("18-20h" = 2h, "3 tiếng" = 3h), không ghi thì ${DUTY_HOURS}h/ca; ca Tối trống tính cho ${DUTY_DEFAULT_TOI}. Ô đã sửa tay có nền vàng — bấm "Lưu bảng lương" để giữ; "↺" trả về số tự tính.</p>`;
+  const f1 = x => Math.round(x * 100) / 100;
+  const val = (p, sh) => saved[p.key] && saved[p.key][sh] != null ? saved[p.key][sh] : f1(p[sh]);
+  const tot = p => f1(DUTY_SHIFTS.reduce((a, sh) => a + (+val(p, sh) || 0), 0));
+  const paint = () => {
+    const body = $('#dp-body', v);
+    if (!rows.length) { body.innerHTML = `<div class="card">${emptyState('Tháng này chưa có lịch trực chuyên viên — dán lịch ở mục Lịch trực chuyên viên')}</div>`; return; }
+    const sumH = rows.reduce((a, p) => a + tot(p), 0);
+    body.innerHTML = `<div class="card"><div class="table-wrap"><table class="table rtable dp-tbl"><thead><tr><th>Nhân sự</th>${DUTY_SHIFTS.map(sh => `<th>${sh}</th>`).join('')}<th>Tổng giờ</th><th>Thành tiền (VNĐ)</th><th>Chi tiết</th></tr></thead><tbody>
+      ${rows.map(p => `<tr data-k="${esc(p.key)}"><td data-l="Nhân sự"><b>${esc(p.name)}</b></td>
+        ${DUTY_SHIFTS.map(sh => { const ed = saved[p.key] && saved[p.key][sh] != null && +saved[p.key][sh] !== f1(p[sh]);
+          return `<td data-l="${sh}">${canEdit ? `<input class="input dp-h ${ed ? 'dp-ed' : ''}" type="number" step="0.25" min="0" data-sh="${sh}" value="${val(p, sh)}" title="Tự tính: ${f1(p[sh])}h">` : val(p, sh)}</td>`; }).join('')}
+        <td data-l="Tổng giờ"><b class="dp-t">${tot(p)}</b></td><td data-l="Thành tiền"><b class="c-red dp-m">${money(tot(p) * DUTY_RATE)}</b></td>
+        <td data-l="Chi tiết"><details><summary class="small">${p.ca} ca</summary><div class="small muted">${p.list.map(esc).join('<br>')}</div></details>${canEdit && saved[p.key] ? ' <button class="btn btn-sm btn-ghost" data-reset title="Trả về số tự tính">↺</button>' : ''}</td></tr>`).join('')}
+      </tbody><tfoot><tr><th>Tổng</th><th></th><th></th><th></th><th id="dp-th">${f1(sumH)}</th><th id="dp-tm">${money(sumH * DUTY_RATE)}</th><th></th></tr></tfoot></table></div></div>`;
+  };
+  const load = async () => {
+    $('#dp-body', v).innerHTML = loading();
+    const [y, m] = ym.split('-').map(Number), n = new Date(y, m, 0).getDate();
+    const [r, s] = await Promise.all([api('/duty-spec', { query: { start: ym + '-01', days: n } }), api('/admin/duty-pay', { query: { ym } })]);
+    saved = s.data || {};
+    rows = dutyMonthSummary(r.days, ym);
+    Object.keys(saved).forEach(k => { if (!rows.some(p => p.key === k)) rows.push({ key: k, name: saved[k].name || k, 'Sáng': 0, 'Chiều': 0, 'Tối': 0, ca: 0, list: ['(thêm tay)'] }); });
+    $('#dp-meta', v).textContent = s.updated_at ? `Đã lưu ${fmtDate(s.updated_at.slice(0, 10))} ${s.updated_at.slice(11, 16)}${s.updated_by ? ' · ' + s.updated_by : ''}` : 'Chưa lưu — đang hiện số tự tính';
+    paint();
+  };
+  $('#dp-ym', v).onchange = e => { ym = e.target.value; load(); };
+  $('#dp-body', v).addEventListener('input', e => {
+    const inp = e.target.closest('.dp-h'); if (!inp) return;
+    const tr = inp.closest('tr'), p = rows.find(x => x.key === tr.dataset.k);
+    (saved[p.key] ||= { name: p.name })[inp.dataset.sh] = inp.value === '' ? 0 : +inp.value;
+    inp.classList.toggle('dp-ed', +inp.value !== f1(p[inp.dataset.sh]));
+    $('.dp-t', tr).textContent = tot(p); $('.dp-m', tr).textContent = money(tot(p) * DUTY_RATE);
+    const sumH = rows.reduce((a, q) => a + tot(q), 0);
+    $('#dp-th', v).textContent = f1(sumH); $('#dp-tm', v).textContent = money(sumH * DUTY_RATE);
+  });
+  $('#dp-body', v).addEventListener('click', e => {
+    if (!e.target.closest('[data-reset]')) return;
+    delete saved[e.target.closest('tr').dataset.k]; paint();
+  });
+  $('#dp-save', v) && ($('#dp-save', v).onclick = e => run(e.currentTarget, async () => {
+    const data = {};
+    rows.forEach(p => { data[p.key] = { name: p.name, ...Object.fromEntries(DUTY_SHIFTS.map(sh => [sh, +val(p, sh) || 0])) }; });
+    await api('/admin/duty-pay', { method: 'POST', body: { ym, data } });
+    toast(`Đã lưu lương chuyên viên ${fmtYM(ym)}`); load();
+  }));
+  $('#dp-csv', v).onclick = () => downloadCSV(`luong-chuyen-vien-${ym}.csv`, ['Nhân sự', 'Sáng', 'Chiều', 'Tối', 'Tổng giờ', 'Thành tiền (VNĐ)'],
+    rows.map(p => [p.name, ...DUTY_SHIFTS.map(sh => val(p, sh)), tot(p), tot(p) * DUTY_RATE]));
+  load().catch(e => { $('#dp-body', v).innerHTML = `<div class="card">${emptyState(e.message)}</div>`; });
+}
+
+/* Lịch trực chuyên viên: admin dán từ Google Sheet (sub admin chỉ xem) */
+function aDuty(v) {
+  v.innerHTML = pageHead('Lịch trực chuyên viên', 'Dán (Ctrl+V) lịch trực chuyên viên từ Google Sheet. CTV thấy ở Lịch team (hàng Chuyên viên đầu tiên, tô màu). Ca Tối trống = AnhTTM2. Lương tính ở mục Lương chuyên viên.') + '<div id="duty"></div>';
+  dutySpecView($('#duty', v), { canImport: App.user.role === 'admin' });
+}
+
 /* Tra cứu Admin ICL: admin có thêm tab "Cấp quyền" — chọn tài khoản nào được dùng (đang thử nghiệm, chưa mở cho tất cả) */
 async function aICL(v) {
   if (App.user.role !== 'admin') return aDocsAsCTV(v, 'hv');
@@ -2318,6 +2384,7 @@ App.start({
     { group: 'Vận hành', items: [
       { id: 'dashboard', roles: ['subadmin'], label: 'Tổng quan', icon: 'home', render: aDashboard },
       { id: 'schedule', roles: ['subadmin'], label: 'Xếp lịch', icon: 'calendar', render: aSchedule },
+      { id: 'duty', roles: ['subadmin'], label: 'Lịch trực chuyên viên', icon: 'calendar', render: aDuty },
       { id: 'availability', roles: ['subadmin'], label: 'Lịch rảnh CTV', icon: 'checkSquare', render: aAvailability },
       { id: 'timesheet', label: 'Chấm công', icon: 'clock', render: aTimesheet },
       { id: 'swaps', label: 'Duyệt đổi ca', icon: 'swap', render: aSwaps },
@@ -2326,6 +2393,7 @@ App.start({
     { group: 'Tài chính', items: [
       { id: 'qc', roles: ['subadmin'], write: ['subadmin'], label: 'Lỗi QC', icon: 'alert', render: aQC },
       { id: 'salary', roles: ['subadmin'], label: 'Bảng lương', icon: 'wallet', render: aSalary },
+      { id: 'dutypay', roles: ['subadmin'], label: 'Lương chuyên viên', icon: 'wallet', render: aDutyPay },
     ] },
     { group: 'Hệ thống', items: [
       { id: 'users', roles: ['subadmin'], label: 'Nhân sự', icon: 'users', render: aUsers },
