@@ -821,9 +821,13 @@ async function monthSheetDialog(ym, userId, after) {
    để quyền sub admin theo từng tab (Lịch trực chuyên viên: sub admin sửa được) và các link #availability cũ vẫn chạy */
 function schedTabs(v, t) {
   const T = [['schedule', 'Xếp lịch', aSchedule], ['availability', 'Lịch rảnh CTV', aAvailability], ['duty', 'Lịch trực chuyên viên', aDuty]];
-  v.innerHTML = `<div class="doc-tabs" role="tablist" style="margin-bottom:12px">${T.map(([id, l]) => `<a role="tab" class="${id === t ? 'active' : ''}" aria-selected="${id === t}" href="#${id}">${l}</a>`).join('')}</div><div id="st-body"></div>`;
+  v.innerHTML = `<div class="doc-tabs" role="tablist" style="margin-bottom:12px">${T.map(([id, l]) => `<button role="tab" class="${id === t ? 'active' : ''}" aria-selected="${id === t}" data-go="${id}">${l}</button>`).join('')}</div><div id="st-body"></div>`;
+  tabGo(v);
   T.find(x => x[0] === t)[2]($('#st-body', v));
 }
+
+// tab = route: bấm nút → đổi #hash (giữ màu / bo khung của .doc-tabs > button như Tra cứu Admin ICL)
+const tabGo = v => { $('.doc-tabs', v).onclick = e => { const b = e.target.closest('[data-go]'); if (b && !b.classList.contains('active')) location.hash = '#' + b.dataset.go; }; };
 
 /* QC CTV: 2 tab QC CTV (nhận xét theo ca) | Lỗi QC — mỗi tab 1 route (#qcctv / #qc); số chưa đọc cộng chung trên menu */
 const QCN = { pip: 0, qc: 0 };
@@ -833,7 +837,8 @@ function qcCount(k, n) {
 }
 function qcTabs(v, t) {
   const T = [['qcctv', 'QC CTV', aPIP, 'pip'], ['qc', 'Lỗi QC', aQC, 'qc']];
-  v.innerHTML = `<div class="doc-tabs" role="tablist" style="margin-bottom:12px">${T.map(([id, l, , k]) => `<a role="tab" class="${id === t ? 'active' : ''}" aria-selected="${id === t}" href="#${id}">${l} <span class="count" data-qctab="${k}" ${QCN[k] ? '' : 'hidden'}>${QCN[k]}</span></a>`).join('')}</div><div id="qt-body"></div>`;
+  v.innerHTML = `<div class="doc-tabs" role="tablist" style="margin-bottom:12px">${T.map(([id, l, , k]) => `<button role="tab" class="${id === t ? 'active' : ''}" aria-selected="${id === t}" data-go="${id}">${l} <span class="count" data-qctab="${k}" ${QCN[k] ? '' : 'hidden'}>${QCN[k]}</span></button>`).join('')}</div><div id="qt-body"></div>`;
+  tabGo(v);
   T.find(x => x[0] === t)[2]($('#qt-body', v));
 }
 

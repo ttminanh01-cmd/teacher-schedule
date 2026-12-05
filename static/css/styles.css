@@ -1043,7 +1043,6 @@ body.ro-page [data-edit-s] { pointer-events: none; }
 .duty-day.today { border-color: var(--blue); }
 .duty-dh { margin-bottom: 4px; }
 .duty-row { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 8px; padding: 4px 0; border-top: 1px dashed var(--border); font-size: 13.5px; }
-.duty-sh { color: var(--muted); font-weight: 600; }
 @media (max-width: 700px) { .duty-tbl { display: none; } .duty-list { display: block; } }
 
 /* Lương chuyên viên */
@@ -1055,14 +1054,21 @@ body.ro-page [data-edit-s] { pointer-events: none; }
 @media (max-width: 700px) { .duty-week + .duty-week { margin-top: 8px; } }
 /* Lịch team: hàng / thẻ Chuyên viên tô màu */
 .duty-card { background: color-mix(in srgb, #f5c400 16%, var(--surface)); border-color: color-mix(in srgb, #f5c400 55%, var(--border)); }
-.duty-cv { display: flex; flex-wrap: wrap; gap: 6px 24px; padding: 0 16px 14px; font-size: 14px; }
 .tw .duty-cvrow > th, .tw .duty-cvrow > td { background: color-mix(in srgb, #f5c400 16%, var(--surface)); }
-.duty-cvl { font-size: 12.5px; line-height: 1.4; } .duty-cvl + .duty-cvl { margin-top: 3px; }
-.duty-cvl .duty-sh, .duty-cv .duty-sh { font-size: 11px; }
 .duty-ed { cursor: pointer; }
 td.duty-ed:hover, .duty-row.duty-ed:hover { background: color-mix(in srgb, var(--blue) 10%, transparent); }
-/* tab dạng link (Xếp lịch) giống nút tab */
-.doc-tabs a { font: 500 14px var(--font); color: var(--muted); padding: 9px 14px; border-bottom: 2px solid transparent; margin-bottom: -1px; border-radius: 6px 6px 0 0; text-decoration: none; }
-.doc-tabs a:hover { color: var(--text); }
-.doc-tabs a.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
-.doc-tabs a .count { margin-left: 4px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; border-radius: 99px; padding: 0 7px; }
+.doc-tabs .count { margin-left: 4px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; border-radius: 99px; padding: 0 7px; }
+/* Lịch chuyên viên — gọn, dễ nhìn: nhãn ca màu + mỗi người 1 dòng, giờ ghi chú nhỏ mờ */
+.duty-sh { display: inline-block; min-width: 40px; text-align: center; font-size: 11px; font-weight: 600; line-height: 18px; padding: 0 6px; border-radius: 6px; white-space: nowrap; }
+.duty-sh.sang { background: color-mix(in srgb, #f59e0b 20%, transparent); color: color-mix(in srgb, #f59e0b 70%, var(--text)); }
+.duty-sh.chieu { background: color-mix(in srgb, #3b82f6 18%, transparent); color: color-mix(in srgb, #3b82f6 70%, var(--text)); }
+.duty-sh.toi { background: color-mix(in srgb, #8b5cf6 20%, transparent); color: color-mix(in srgb, #8b5cf6 70%, var(--text)); }
+.duty-p { line-height: 1.4; white-space: nowrap; } .duty-p small { color: var(--muted); font-size: 11px; }
+.duty-cvl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px; align-items: start; font-size: 12.5px; }
+.duty-cvl + .duty-cvl { margin-top: 5px; }
+.duty-cv { display: flex; flex-wrap: wrap; gap: 10px 28px; padding: 0 16px 14px; font-size: 14px; }
+.duty-cvi { display: flex; gap: 8px; align-items: flex-start; }
+.duty-row { align-items: start; }
+/* Lịch làm của tôi: ca chuyên viên (không bấm được) */
+.chip.cv-chip { cursor: default; background: color-mix(in srgb, #f5c400 14%, var(--surface)); border-color: color-mix(in srgb, #f5c400 50%, var(--border)); }
+.chip.cv-chip b { display: flex; gap: 6px; align-items: center; }

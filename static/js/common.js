@@ -639,7 +639,13 @@ function parseDutyPaste(text) {
   const ds = Object.keys(days).sort();
   return { days, from: ds[0], to: ds[ds.length - 1], n: ds.length, filled, rows: found };
 }
-const dutyWho = L => (L || []).map(x => x.def ? `${esc(x.who)} <span class="muted small">(mặc định)</span>` : esc(x.who).replace(/\n/g, '<br>')).join('<br>');
+// mỗi người 1 dòng: tên + giờ ghi chú nhỏ, mờ ("Nganpt2 (18-20h)" → Nganpt2 · 18-20h)
+const dutyWho = L => (L || []).flatMap(x => String(x.who).split('\n')).map(t => {
+  const m = t.trim().match(/^([^()]+?)\s*\(([^)]*)\)?\s*$/);
+  return `<div class="duty-p">${m ? `<span>${esc(m[1])}</span> <small>${esc(m[2].trim())}</small>` : `<span>${esc(t.trim())}</span>`}</div>`;
+}).join('');
+const DUTY_SH_CLS = { 'Sáng': 'sang', 'Chiều': 'chieu', 'Tối': 'toi' };
+const dutyChip = sh => `<span class="duty-sh ${DUTY_SH_CLS[sh]}">${sh}</span>`;
 function dutyWeekHTML(days, dates, ym, edit = false) {
   const today = todayStr(), out = d => ym && !d.startsWith(ym);
   const ed = (d, sh) => edit && !out(d) ? ` data-cell="${d}|${sh}" title="Bấm để sửa ${sh} ${fmtDM(d)}"` : '';
@@ -650,7 +656,7 @@ function dutyWeekHTML(days, dates, ym, edit = false) {
     }).join('')}</tr>`).join('')}</tbody></table></div>`;
   // điện thoại: mỗi ngày 1 thẻ (không cuộn ngang)
   const list = `<div class="duty-list">${dates.filter(d => !out(d)).map(d => `<div class="duty-day ${d === today ? 'today' : ''}"><div class="duty-dh">${dowOf(d)} <b>${fmtDM(d)}</b>${d === today ? ' <span class="badge blue">Hôm nay</span>' : ''}</div>
-    ${DUTY_SHIFTS.filter(sh => edit || dutyCell(days, d, sh)).map(sh => `<div class="duty-row ${edit ? 'duty-ed' : ''}"${ed(d, sh)}><span class="duty-sh">${sh}</span><span>${dutyCell(days, d, sh) ? dutyWho(dutyCell(days, d, sh)) : '<span class="muted">+ thêm</span>'}</span></div>`).join('')}</div>`).join('')}</div>`;
+    ${DUTY_SHIFTS.filter(sh => edit || dutyCell(days, d, sh)).map(sh => `<div class="duty-row ${edit ? 'duty-ed' : ''}"${ed(d, sh)}>${dutyChip(sh)}<span>${dutyCell(days, d, sh) ? dutyWho(dutyCell(days, d, sh)) : '<span class="muted">+ thêm</span>'}</span></div>`).join('')}</div>`).join('')}</div>`;
   return table + list;
 }
 // cả tháng: mỗi tuần (T2–CN) 1 bảng; ngày ngoài tháng để trống

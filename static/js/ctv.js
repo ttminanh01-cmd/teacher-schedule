@@ -111,6 +111,23 @@ async function pageDashboard(v) {
    2. Lịch làm việc
    ========================================================= */
 let weekStart = mondayOf(new Date());
+/* Lịch làm việc: 2 tab Lịch làm của tôi | Lịch team (mỗi tab 1 route #schedule / #team) */
+function schedTabsCTV(v, t) {
+  const T = [['schedule', 'Lịch làm của tôi', pageSchedule], ['team', 'Lịch team', pageTeam]];
+  v.innerHTML = `<div class="doc-tabs" role="tablist" style="margin-bottom:12px">${T.map(([id, l]) => `<button role="tab" class="${id === t ? 'active' : ''}" aria-selected="${id === t}" data-go="${id}">${l}</button>`).join('')}</div><div id="sc-body"></div>`;
+  $('.doc-tabs', v).onclick = e => { const b = e.target.closest('[data-go]'); if (b && !b.classList.contains('active')) location.hash = '#' + b.dataset.go; };
+  T.find(x => x[0] === t)[2]($('#sc-body', v));
+}
+/* ca chuyên viên của chính tài khoản (khớp tên trong Lịch trực chuyên viên với username, bỏ "ctv.") */
+const myDutyKey = () => String(App.user.username || '').replace(/^ctv\./i, '').toLowerCase();
+async function myDuty(start, n) {
+  const r = await api('/duty-spec', { query: { start, days: n } }).catch(() => ({ days: {} })), me = myDutyKey(), out = [];
+  Object.keys(r.days).sort().forEach(d => DUTY_SHIFTS.forEach(sh => (dutyCell(r.days, d, sh) || []).forEach(x =>
+    dutyEntries(x).filter(e => e.name.toLowerCase() === me).forEach(e => out.push({ date: d, shift: sh, h: e.h, note: e.note === 'mặc định' ? '' : e.note })))));
+  return out;
+}
+const dutySlot = (sh, mine) => mine.filter(x => foldVi(sh.name).includes(foldVi(x.shift)));
+const dutyChipMine = x => `<div class="chip cv-chip"><b>${dutyChip(x.shift)} Chuyên viên trực</b>${x.note ? esc(x.note) : `${x.h}h`}</div>`;
 async function pageSchedule(v) {
   v.innerHTML = pageHead('Lịch làm việc', 'Bấm vào một ca để xem chi tiết hoặc xin đổi ca.',
     `<button class="btn" id="exp">${icon('download')} Xuất Excel tháng</button>`) + `
@@ -132,22 +149,23 @@ async function pageSchedule(v) {
   const load = async () => {
     const end = addDays(weekStart, 6);
     $('#range').textContent = `${fmtDate(ymd(weekStart))} – ${fmtDate(ymd(end))}`;
-    const list = await api('/ctv/schedule', { query: { start: ymd(weekStart), end: ymd(end) } });
+    const [list, duty] = await Promise.all([api('/ctv/schedule', { query: { start: ymd(weekStart), end: ymd(end) } }), myDuty(ymd(weekStart), 7)]);
     $('#week').innerHTML = `<div class="week">${Array.from({ length: 7 }, (_, i) => {
-      const d = ymd(addDays(weekStart, i)); const items = list.filter(s => s.date === d);
-      return `<div class="day ${d === todayStr() ? 'today' : ''} ${items.length ? '' : 'empty-day'}">
+      const d = ymd(addDays(weekStart, i)); const items = list.filter(s => s.date === d), mine = duty.filter(x => x.date === d);
+      return `<div class="day ${d === todayStr() ? 'today' : ''} ${items.length || mine.length ? '' : 'empty-day'}">
         <div class="day-h"><span>${DOW_FULL[parseDate(d).getDay()]}</span><b>${fmtDM(d)}</b></div>
         <div class="day-body">${mainShifts().map(sh => {
           const label = esc(sh.name.replace(/^ca\s+/i, ''));
           const inSlot = items.filter(s => shiftGroup(s.shift_code) === sh.code);  // ca tối gãy nằm trong ô Tối
-          if (!inSlot.length) return `<div class="slot-row"><span class="slot-name">${label}</span><div class="slot-empty">Trống</div></div>`;
-          return `<div class="slot-row"><span class="slot-name">${label}</span>${inSlot.map(s => {
+          const cv = dutySlot(sh, mine).map(dutyChipMine).join('');
+          if (!inSlot.length) return `<div class="slot-row"><span class="slot-name">${label}</span>${cv || '<div class="slot-empty">Trống</div>'}</div>`;
+          return `<div class="slot-row"><span class="slot-name">${label}</span>${cv}${inSlot.map(s => {
             const st = shiftState(s);
             return `<button class="chip ${st.key === 'done' ? 'done' : st.key === 'missed' ? 'missed' : ''}" data-id="${s.id}">
               ${s.shift_code !== sh.code ? `<span class="badge" style="margin-bottom:3px">${esc(shortShift(s.shift_code))}</span>` : ''}<b>Vào ${s.start} · Ra ${s.end}</b>${esc(s.position || '')}<br><span class="who">${st.label}</span></button>`;
           }).join('')}</div>`;
         }).join('')}</div></div>`;
-    }).join('')}</div>${list.length ? '' : '<div class="empty">Tuần này bạn không có ca nào.</div>'}`;
+    }).join('')}</div>${list.length || duty.length ? '' : '<div class="empty">Tuần này bạn không có ca nào.</div>'}`;
     $('#week').onclick = e => { const c = e.target.closest('[data-id]'); if (c) shiftDialog(list.find(s => s.id === +c.dataset.id), load); };
   };
   $('#prev').onclick = () => { weekStart = addDays(weekStart, -7); load(); };
@@ -155,9 +173,11 @@ async function pageSchedule(v) {
   $('#this').onclick = () => { weekStart = mondayOf(new Date()); load(); };
   $('#exp').onclick = async () => {
     const ym = ymOf(addDays(weekStart, 3)); const { start, end } = monthBounds(ym);
-    const rows = await api('/ctv/schedule', { query: { start, end } });
+    const [rows, duty] = await Promise.all([api('/ctv/schedule', { query: { start, end } }), myDuty(start, 31)]);
     downloadCSV(`lich-lam-${ym}.csv`, ['Ngày', 'Thứ', 'Ca', 'Giờ', 'Team', 'Vị trí'],
-      rows.map(s => [fmtDate(s.date), dowOf(s.date), s.shift_name, `${s.start}-${s.end}`, s.team, s.position]));
+      [...rows.map(s => [s.date, fmtDate(s.date), dowOf(s.date), s.shift_name, `${s.start}-${s.end}`, s.team, s.position]),
+       ...duty.filter(x => x.date <= end).map(x => [x.date, fmtDate(x.date), dowOf(x.date), 'Ca ' + x.shift.toLowerCase(), x.note || `${x.h}h`, '', 'Chuyên viên trực'])]
+        .sort((a, b) => a[0].localeCompare(b[0])).map(r => r.slice(1)));
   };
   load();
 }
@@ -356,7 +376,7 @@ async function pageTeam(v) {
   const loadDay = async () => {
     const [list, dv] = await Promise.all([api('/team-day', { query: { day: ymd(day) } }), api('/duty-spec', { query: { start: ymd(day), days: 1 } }).catch(() => ({ days: {} }))]);
     const spec = dv.days[ymd(day)] ? `<div class="card duty-card" style="margin-bottom:16px"><div class="card-head"><h2>Chuyên viên trực</h2></div>
-      <div class="duty-cv">${DUTY_SHIFTS.filter(sh => dutyCell(dv.days, ymd(day), sh)).map(sh => `<div><span class="duty-sh">${sh}</span> ${dutyWho(dutyCell(dv.days, ymd(day), sh))}</div>`).join('')}</div></div>` : '';
+      <div class="duty-cv">${DUTY_SHIFTS.filter(sh => dutyCell(dv.days, ymd(day), sh)).map(sh => `<div class="duty-cvi">${dutyChip(sh)}<div>${dutyWho(dutyCell(dv.days, ymd(day), sh))}</div></div>`).join('')}</div></div>` : '';
     if (!list.length) { $('#body').innerHTML = spec + `<div class="card">${emptyState('Không có ai được xếp ca trong ngày này')}</div>`; return; }
     // mỗi ca 1 hàng chung tất cả CTV; người trực Monitor có nhãn; ca tối gãy nằm chung ca Tối
     $('#body').innerHTML = spec + mainShifts().map(sh => {
@@ -376,7 +396,7 @@ async function pageTeam(v) {
     const hasSpec = days.some(d => dv.days[d]);
     if (!list.length && !hasSpec) { $('#body').innerHTML = `<div class="card">${emptyState('Tuần này chưa có lịch trực')}</div>`; return; }
     const specRow = hasSpec ? `<tr class="duty-cvrow"><th class="tw-shift">Chuyên viên</th>${days.map(d => `<td class="${d === todayStr() ? 'tw-today' : ''}">${dv.days[d]
-      ? DUTY_SHIFTS.map(sh => { const L = dutyCell(dv.days, d, sh); return L ? `<div class="duty-cvl"><span class="duty-sh">${sh}</span> ${dutyWho(L)}</div>` : ''; }).join('') : '<span class="muted small">—</span>'}</td>`).join('')}</tr>` : '';
+      ? DUTY_SHIFTS.map(sh => { const L = dutyCell(dv.days, d, sh); return L ? `<div class="duty-cvl">${dutyChip(sh)}<div>${dutyWho(L)}</div></div>` : ''; }).join('') : '<span class="muted small">—</span>'}</td>`).join('')}</tr>` : '';
     const cell = (d, sh) => {
       const ps = list.filter(s => s.date === d && shiftGroup(s.shift_code) === sh.code).sort(sortP);
       return ps.length ? ps.map(p => `<div class="tw-p ${p.user_id === App.user.id ? 'me' : ''}" title="${esc(p.name)} · ${esc(p.position || '')}">
@@ -2070,9 +2090,9 @@ App.start({
     { group: 'Tổng quan', items: [{ id: 'dashboard', label: 'Tổng quan', icon: 'home', render: pageDashboard },
       { id: 'notifications', label: 'Thông báo', icon: 'bell', render: pageNotifications }] },
     { group: 'Lịch làm', items: [
-      { id: 'schedule', label: 'Lịch làm việc', icon: 'calendar', render: pageSchedule },
+      { id: 'schedule', label: 'Lịch làm việc', icon: 'calendar', render: v => schedTabsCTV(v, 'schedule') },
       { id: 'availability', label: 'Đăng ký lịch rảnh', icon: 'checkSquare', render: pageAvailability },
-      { id: 'team', label: 'Lịch team', icon: 'users', render: pageTeam },
+      { id: 'team', hidden: true, navAs: 'schedule', label: 'Lịch team', icon: 'users', render: v => schedTabsCTV(v, 'team') },   // tab trong Lịch làm việc
       { id: 'swaps', label: 'Phiếu đổi ca', icon: 'swap', render: pageSwaps },
     ] },
     { group: 'Tra cứu', items: [
