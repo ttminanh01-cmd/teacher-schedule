@@ -1086,3 +1086,25 @@ td.duty-ed:hover, .duty-row.duty-ed:hover { background: color-mix(in srgb, var(-
 .duty-mt .duty-p { overflow: hidden; text-overflow: ellipsis; }
 .duty-mt .duty-sh { min-width: 0; }
 .card:has(> .duty-tbl .duty-mt) { width: fit-content; max-width: 100%; padding: 0 4px 6px; }
+/* Hộp thư Zalo: ghi âm / video / tệp */
+.zi-media { display: flex; flex-direction: column; gap: 4px; margin: 4px 0; max-width: 280px; }
+.zi-media audio { width: 260px; max-width: 100%; height: 36px; }
+.zi-media video { width: 260px; max-width: 100%; border-radius: 8px; background: #000; }
+.zi-media a { word-break: break-all; }
+/* Zalo: thẻ hội thoại + sticker */
+.zi-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; line-height: 18px; padding: 0 7px; border-radius: 9px; white-space: nowrap;
+  color: var(--tg); background: color-mix(in srgb, var(--tg) 14%, transparent); border: 1px solid color-mix(in srgb, var(--tg) 35%, transparent); }
+.zi-meta .zi-tag { margin-left: 4px; }
+.zi-htags { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+#zin-tag { margin-top: 6px; width: 100%; }
+.zt-opts { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; padding-top: 0; }
+.zt-opts label { display: inline-flex; gap: 6px; align-items: center; }
+.zt-row { display: flex; gap: 10px; align-items: flex-start; padding: 10px 20px; border-top: 1px solid var(--border); }
+.zt-row .zt-color { width: 34px; height: 34px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: none; flex: none; }
+.zt-row .zt-name { width: 150px; flex: none; font-weight: 600; }
+.zt-row .zt-kw { flex: 1; min-width: 0; }
+@media (max-width: 700px) { .zt-row { flex-wrap: wrap; } .zt-row .zt-kw { flex-basis: 100%; } }
+.zt-pick { display: flex; flex-wrap: wrap; gap: 8px; }
+.zt-pick .zi-tag { font-size: 13px; line-height: 26px; padding: 0 10px; cursor: pointer; }
+.zi-msg.sticker .zi-bubble { background: none; border: 0; padding: 0; }
+.zi-msg.sticker .zi-bubble img { max-width: 130px; max-height: 130px; }

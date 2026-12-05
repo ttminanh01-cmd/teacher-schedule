@@ -128,9 +128,11 @@ def _rebuild():
     recs = []
     try:
         for k in KEYS:
-            cur = arc["cursor"].get(k, 0)
-            recs += [_make(k, r) for r in arc["rows"].get(k, [])]
-            recs += [_make(k, r) for r in live.get(k, []) if int(r[0]) >= cur]
+            lv = {int(r[0]): r for r in live.get(k, [])}
+            # dòng đang làm (live) luôn mới hơn bản lưu: thay dòng lưu cùng số dòng; dòng lúc lưu còn trống
+            # (file VH điền sẵn mật khẩu / số thứ tự cho dòng trống ở dưới) giờ mới điền cũng được lấy
+            recs += [_make(k, r) for r in arc["rows"].get(k, []) if int(r[0]) not in lv]
+            recs += [_make(k, r) for r in lv.values()]
     except (IndexError, TypeError, ValueError) as e:
         raise MiloError(f"Dữ liệu không hợp lệ ({e.__class__.__name__})")
     by_e, by_p = {}, {}
@@ -376,6 +378,15 @@ function miloSheet_(k) {{
   return sh;
 }}
 
+// VH: file điền sẵn mật khẩu / số thứ tự / checkbox cho nhiều dòng trống phía dưới → dòng cuối = dòng cuối có F tên / G email / H SĐT
+function miloLastData_(sh) {{
+  const n = sh.getLastRow() - MILO_SRC.vh.start + 1;
+  if (n <= 0) return MILO_SRC.vh.start - 1;
+  const v = sh.getRange(MILO_SRC.vh.start, 6, n, 3).getDisplayValues();
+  let i = v.length; while (i > 0 && !v[i - 1][0] && !v[i - 1][1] && !v[i - 1][2]) i--;
+  return MILO_SRC.vh.start - 1 + i;
+}}
+
 function miloCol_(sh, from, c, n) {{ return sh.getRange(from, c, n, 1).getDisplayValues().map(r => r[0]); }}
 
 // số cột thật của file gốc = tới cột tiêu đề cuối cùng có chữ
@@ -442,10 +453,10 @@ function miloSync(e) {{
     Object.keys(MILO_SRC).forEach(k => {{
       sheets[k] = miloSheet_(k);
       if (MILO_SRC[k].head) {{ MILO_W[k] = miloWidth_(k, sheets[k]); headers[k] = MILO_W[k].headers; }}
-      last[k] = sheets[k].getLastRow() + 1;  // dòng sau dòng cuối
+      last[k] = (k === 'vh' ? miloLastData_(sheets[k]) : sheets[k].getLastRow()) + 1;  // dòng sau dòng cuối
       // mốc lưu: giữ ~MILO_KEEP dòng cuối là "đang làm"; dồn mốc khi phần đang làm dài gấp đôi
       let tg = Number(p.getProperty('milo_t_' + k) || MILO_SRC[k].start);
-      if (last[k] - tg > 2 * MILO_KEEP) tg = last[k] - MILO_KEEP;
+      if (last[k] - tg > 2 * MILO_KEEP || tg > last[k] - MILO_KEEP / 2) tg = last[k] - MILO_KEEP;
       target[k] = Math.max(tg, MILO_SRC[k].start);
       p.setProperty('milo_t_' + k, String(target[k]));
     }});

@@ -1282,11 +1282,35 @@ def zalo_quick_save(body: dict = Body(...), u=Depends(admin_user), con=Depends(g
     return {"ok": True, "items": items}
 
 
+@app.post("/api/admin/zalo/tags")
+def zalo_tags_save(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con)):
+    """Lưu danh sách thẻ + từ khoá (HTKT, Học phí, …)."""
+    try:
+        items = zalo_oa.save_tags(con, body.get("items") or [])
+    except zalo_oa.ZaloError as e:
+        err(str(e))
+    log(con, u, f"Cập nhật thẻ Zalo OA ({len(items)} thẻ)")
+    return {"ok": True, "items": items}
+
+
+@app.post("/api/admin/zalo/tag")
+def zalo_tag_set(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con)):
+    """Sửa tay thẻ của 1 hội thoại."""
+    oa, uid = str(body.get("oa") or ""), str(body.get("uid") or "")
+    if not oa or not uid:
+        err("Thiếu OA / user")
+    tags = zalo_oa.set_tags(oa, uid, body.get("tags") or [])
+    log(con, u, f"Gắn thẻ Zalo {uid[-5:]}: {', '.join(tags) or '(bỏ hết)'}")
+    return {"ok": True, "tags": tags}
+
+
 @app.post("/api/admin/zalo/match")
 def zalo_quick_match(body: dict = Body(...), u=Depends(admin_user)):
     """Thử: tin nhắn mẫu sẽ khớp chat nhanh nào."""
     m = zalo_oa.match_quick(str(body.get("text") or ""), str(body.get("oa") or ""))
-    return {"match": m and {"title": m[0]["title"], "keyword": m[1], "text": m[0]["text"]}}
+    t = zalo_oa.match_tags(str(body.get("text") or ""), str(body.get("oa") or ""))
+    return {"match": m and {"title": m[0]["title"], "keyword": m[1], "text": m[0]["text"]},
+            "tags": [{"name": n, "keyword": k} for n, k in t]}
 
 
 @app.get("/api/admin/zalo/connect")

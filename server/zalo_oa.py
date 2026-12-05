@@ -51,6 +51,9 @@ DEFAULT_CFG = {
     "test_users": [],       # [{"oa", "uid", "note"}] — user id Zalo theo từng OA
     "history_days": 3,      # tin đầu chưa có SĐT/mã HV → xem tin PH đã nhắn trong N ngày gần nhất (0 = tắt)
     "code_prefixes": "",
+    "tag_on": True,         # tự gắn thẻ hội thoại theo từ khoá (chạy cả khi bot tắt / chế độ thử)
+    "tag_default": "Khác",  # tin PH không khớp thẻ nào → thẻ này (để trống = không gắn)
+    "tag_zalo": False,      # đồng thời gắn thẻ lên Zalo OA (Quản lý OA → Khách hàng; CRM có đọc được hay không cần thử)
     "kw_ask": True,         # chat nhanh + PH chưa có SĐT/mã HV → ghép thêm câu xin thông tin (cùng 1 tin)
     "tpl_kw_ask": "PH cho TT xin Mã học viên hoặc Số điện thoại đăng ký khóa học để TT kiểm tra nhanh nhất ạ.",    # mã học viên đứng một mình bắt đầu bằng (vd. "HV, SPW"), cách nhau dấu phẩy
     "tpl_ask": ("Dạ trung tâm đã nhận được tin nhắn của Phụ huynh ạ. Để tư vấn viên hỗ trợ nhanh nhất, "
@@ -154,6 +157,11 @@ def save_cfg(con, body: dict) -> dict:
         c["hours"] = h
     if "test_only" in body:
         c["test_only"] = bool(body["test_only"])
+    for k in ("tag_on", "tag_zalo"):
+        if k in body:
+            c[k] = bool(body[k])
+    if "tag_default" in body:
+        c["tag_default"] = str(body["tag_default"] or "").strip()[:40]
     if isinstance(body.get("test_users"), list):
         seen, tu = set(), []
         for x in body["test_users"]:
@@ -464,32 +472,60 @@ def handle(body: dict) -> None:
     sender = str((body.get("sender") or {}).get("id", ""))
     recip = str((body.get("recipient") or {}).get("id", ""))
     text = str(msg.get("text") or "")
-    shown, img = _shown(ev, msg, text)
+    shown, img, media = _shown(ev, msg, text)
     if ev.startswith("user_send_"):
-        _push(recip, sender, ts, "ph", shown, img)
+        _push(recip, sender, ts, "ph", shown, img, media)
+        try:
+            auto_tag(recip, sender, text)
+        except Exception as e:  # noqa: BLE001
+            print(f"[zalo_oa] Lỗi gắn thẻ: {e}")
         _on_user(recip, sender, ts, ev, text)
     elif ev.startswith("oa_send_"):
         by = _on_oa(sender, recip, ts, text)
-        _push(sender, recip, ts, by, shown, img)
+        _push(sender, recip, ts, by, shown, img, media)
 
 
-def _shown(ev: str, msg: dict, text: str) -> tuple[str, str]:
-    """(chữ hiện trong hộp thư, link ảnh nếu là ảnh / GIF / sticker)."""
+MEDIA_KIND = {"audio": "audio", "voice": "audio", "video": "video", "file": "file"}
+
+
+def _media(kind: str, url, name="", thumb="", size=None) -> dict | None:
+    """Ghi âm / video / tệp: {k, url, name?, thumb?, size?} để hộp thư phát / tải được (chỉ link https)."""
+    k, url = MEDIA_KIND.get(kind), str(url or "")
+    if not k or not url.startswith("https://"):
+        return None
+    m = {"k": k, "url": url[:1000]}
+    if name:
+        m["name"] = str(name)[:200]
+    if thumb and str(thumb).startswith("https://"):
+        m["thumb"] = str(thumb)[:1000]
+    if size:
+        m["size"] = str(size)[:20]
+    return m
+
+
+def _shown(ev: str, msg: dict, text: str) -> tuple[str, str, dict | None]:
+    """(chữ hiện trong hộp thư, link ảnh nếu là ảnh / GIF / sticker, media nếu là ghi âm / video / tệp)."""
     kind = ev.split("_send_", 1)[-1]
-    img = ""
+    img, media = "", None
     for a in msg.get("attachments") or []:
         pl = a.get("payload") or {}
         kind = a.get("type") or kind
         if kind in ("image", "gif", "sticker", "photo"):
             img = str(pl.get("thumbnail") or pl.get("url") or "")
+            if pl.get("url") and pl.get("url") != img:
+                media = {"k": "image", "url": str(pl["url"])[:1000]}     # ảnh gốc (bấm để mở)
+        else:
+            media = _media(kind, pl.get("url"), pl.get("name") or pl.get("description") or "", pl.get("thumbnail"), pl.get("size"))
         break
     if text and kind != "link":
-        return text[:2000], img
+        return text[:2000], img, media
     label = ATTACH.get(kind, "[" + kind.replace("_", " ") + "]") if kind != "text" else ""
-    return ((label + " " + text).strip() or label)[:2000], img
+    if media and media.get("name") and media["k"] == "file":
+        label = f"{label} {media['name']}"
+    return ((label + " " + text).strip() or label)[:2000], img, media
 
 
-def _push(oa: str, uid: str, ts: float, by: str, text: str, img: str = ""):
+def _push(oa: str, uid: str, ts: float, by: str, text: str, img: str = "", media: dict | None = None):
     """Ghi 1 tin vào hộp thư (by: ph / bot / tvv)."""
     global _inbox_v
     if not oa or not uid:
@@ -497,6 +533,8 @@ def _push(oa: str, uid: str, ts: float, by: str, text: str, img: str = ""):
     m = {"at": int(ts), "oa": oa, "uid": uid, "by": by, "text": text}
     if img:
         m["img"] = img
+    if media:
+        m["media"] = media
     with _lock:
         _inbox.append(m)
         del _inbox[:-INBOX_MAX]
@@ -814,7 +852,7 @@ def _close(conv: dict):
 
 def flush(force: bool = False, close_all: bool = False):
     """Đóng các hội thoại đã im lặng quá gap_min (close_all: đóng hết, khi tắt server) và ghi số liệu xuống DB."""
-    global _dirty
+    global _dirty, _tags_dirty
     c = cfg()
     now = time.time()
     with _lock:
@@ -825,13 +863,21 @@ def flush(force: bool = False, close_all: bool = False):
                 _close(conv)
                 _convs.pop(key, None)
                 _own.pop(key, None)
+        tags = _tags_dump() if (_tags_dirty or force) else None
+        _tags_dirty = False
         if not (_dirty or force) or _stats is None:
-            return
-        data = db.dumps(_stats)
-        _dirty = False
+            data = None
+        else:
+            data = db.dumps(_stats)
+            _dirty = False
+    if data is None and tags is None:
+        return
     con = db.connect()
     try:
-        db.set_setting(con, "zalo_oa_stats", data)
+        if data is not None:
+            db.set_setting(con, "zalo_oa_stats", data)
+        if tags is not None:
+            db.set_setting(con, "zalo_oa_tagmap", tags)
         con.commit()
     finally:
         con.close()
@@ -839,7 +885,7 @@ def flush(force: bool = False, close_all: bool = False):
 
 def _flusher():
     while True:
-        time.sleep(600)
+        time.sleep(120)
         try:
             flush()
         except Exception as e:  # noqa: BLE001
@@ -858,8 +904,10 @@ def save_live():
                 "known": {k: t for k, t in _known.items() if now - t < keep},
                 "inbox": _inbox[-INBOX_MAX:],
                 "profiles": {k: p for k, p in _profiles.items() if p.get("name")}}
+        tags = _tags_dump()
     con = db.connect()
     try:
+        db.set_setting(con, "zalo_oa_tagmap", tags)
         db.set_setting(con, "zalo_oa_live", db.dumps(data))
         con.commit()
     finally:
@@ -898,6 +946,10 @@ def start():
         _load_live()
     except Exception as e:  # noqa: BLE001
         print(f"[zalo_oa] Lỗi nạp hội thoại: {e}")
+    try:
+        _load_tags()
+    except Exception as e:  # noqa: BLE001
+        print(f"[zalo_oa] Lỗi nạp thẻ: {e}")
     threading.Thread(target=_flusher, daemon=True).start()
 
 
@@ -963,6 +1015,7 @@ def status(con, days: int = 7, inbox_v: int = -1) -> dict:
                     "control": _summary([r for r in allr if r["group"] == "control"])},
         "recent": sorted(recs + open_, key=lambda r: -r["start"])[:100],
         "events": events, "inbox_v": iv, "geo_blocked": geo_blocked(),
+        "tags": tag_list(), "tagmap": tag_map(),
         **({} if inbox is None else {"inbox": inbox, "profiles": profiles}),
     }
 
@@ -991,11 +1044,13 @@ def thread(con, oa: str, uid: str) -> dict:
             kind = str(m.get("type") or "text")
             txt = m.get("message") if isinstance(m.get("message"), str) else ""
             img = str(m.get("thumb") or m.get("url") or "") if kind in ("photo", "image", "gif", "sticker") else ""
+            media = _media(kind, m.get("url") or m.get("links"), m.get("description") or "", m.get("thumb")) if kind in MEDIA_KIND else (
+                {"k": "image", "url": str(m["url"])[:1000]} if img and m.get("url") and m.get("url") != img else None)
             if kind != "text":
                 label = ATTACH.get(kind, "[" + kind + "]")
                 txt = txt if kind == "link" and txt else (txt if txt and not img else label)
             out.append({"at": int(int(m.get("time") or 0) / 1000), "by": "ph" if from_user else "oa",
-                        "text": (txt or "")[:2000], **({"img": img} if img else {})})
+                        "text": (txt or "")[:2000], **({"img": img} if img else {}), **({"media": media} if media else {})})
         if len(msgs) < 10:
             break
     out.sort(key=lambda m: m["at"])
@@ -1014,3 +1069,166 @@ def thread(con, oa: str, uid: str) -> dict:
             bot = any(abs(m["at"] - a) <= 2 and t == m["text"] for a, t in mine) or fold(m["text"].strip())[:40] in heads
             m["by"] = "bot" if bot else "tvv"
     return {"messages": out, "profile": prof}
+
+
+# ---------------------------------------------------------------- thẻ hội thoại theo từ khoá (HTKT, Học phí, … / Khác)
+DEFAULT_TAGS = [
+    {"name": "HTKT", "color": "#E03E3E", "keywords": ["lỗi", "không vào được", "không vào lớp", "không nghe", "không thấy hình",
+     "mất tiếng", "mic", "camera", "zoom", "classin", "đăng nhập", "mật khẩu", "giật", "lag", "văng", "app", "link học"]},
+    {"name": "Lịch học", "color": "#1D4ED8", "keywords": ["xin nghỉ", "nghỉ học", "đổi lịch", "lịch học", "học bù", "dời lịch", "giáo viên nghỉ"]},
+    {"name": "Học phí", "color": "#15803D", "keywords": ["học phí", "đóng tiền", "chuyển khoản", "gia hạn", "bảo lưu", "hoàn tiền", "giá"]},
+]
+_tagdefs: list | None = None
+_tagmap: dict[str, dict] = {}           # oa:uid → {"t": [tên thẻ], "at": lúc gắn gần nhất, "auto": [thẻ tự gắn]}
+_tags_dirty = False
+TAG_URL = "https://openapi.zalo.me/v2.0/oa/tag/tagfollower"
+UNTAG_URL = "https://openapi.zalo.me/v2.0/oa/tag/rmfollowerfromtag"
+TAGMAP_MAX = 5000
+
+
+def tag_list() -> list:
+    global _tagdefs
+    if _tagdefs is None:
+        con = db.connect()
+        try:
+            raw = db.get_setting(con, "zalo_oa_tags", "")
+            _tagdefs = json.loads(raw) if raw else [{**t, "id": secrets.token_hex(4), "oa": [], "on": True} for t in DEFAULT_TAGS]
+        except ValueError:
+            _tagdefs = []
+        finally:
+            con.close()
+    return _tagdefs
+
+
+def save_tags(con, items: list) -> list:
+    global _tagdefs
+    out, names = [], set()
+    for it in items or []:
+        name = str(it.get("name") or "").strip()[:40]
+        if not name:
+            raise ZaloError("Mỗi thẻ cần có tên")
+        if fold(name) in names:
+            raise ZaloError(f"Trùng tên thẻ: {name}")
+        names.add(fold(name))
+        kws = it.get("keywords") or []
+        if isinstance(kws, str):
+            kws = kws.split(",")
+        color = str(it.get("color") or "")
+        out.append({"id": str(it.get("id") or "") or secrets.token_hex(4), "name": name,
+                    "color": color if re.fullmatch(r"#[0-9a-fA-F]{6}", color) else "#64748B",
+                    "keywords": list(dict.fromkeys(k.strip() for k in kws if fold(k)))[:80],
+                    "oa": [str(x) for x in (it.get("oa") or [])], "on": bool(it.get("on", True))})
+    db.set_setting(con, "zalo_oa_tags", db.dumps(out))
+    _tagdefs = out
+    return out
+
+
+def match_tags(text: str, oa: str = "") -> list[tuple[str, str]]:
+    """[(tên thẻ, từ khoá khớp)] — mọi thẻ đang bật có từ khoá khớp tin (khớp linh hoạt như chat nhanh)."""
+    msg = words(text)
+    out = []
+    if not msg:
+        return out
+    for t in tag_list():
+        if not t.get("on", True) or (t.get("oa") and oa and oa not in t["oa"]):
+            continue
+        for k in t.get("keywords") or []:
+            if _near(msg, words(k)):
+                out.append((t["name"], k))
+                break
+    return out
+
+
+def tag_map() -> dict:
+    with _lock:
+        return {k: v["t"] for k, v in _tagmap.items() if v.get("t")}
+
+
+def _tags_dump() -> str:
+    with _lock:
+        keep = sorted(_tagmap.items(), key=lambda kv: -kv[1].get("at", 0))[:TAGMAP_MAX]
+    return db.dumps(dict(keep))
+
+
+def _load_tags():
+    con = db.connect()
+    try:
+        raw = db.get_setting(con, "zalo_oa_tagmap", "")
+    finally:
+        con.close()
+    if raw:
+        with _lock:
+            for k, v in json.loads(raw).items():
+                _tagmap.setdefault(k, v)
+
+
+def _set(key: str, tags: list, auto: list):
+    """Ghi thẻ của 1 hội thoại (đã giữ _lock); trả (thêm, bớt) để đẩy lên Zalo."""
+    global _tags_dirty, _inbox_v
+    old = (_tagmap.get(key) or {}).get("t") or []
+    tags = list(dict.fromkeys(tags))[:10]
+    if tags == old:
+        return [], []
+    _tagmap[key] = {"t": tags, "at": time.time(), "auto": [x for x in auto if x in tags]}
+    _tags_dirty = True
+    _inbox_v += 1
+    return [x for x in tags if x not in old], [x for x in old if x not in tags]
+
+
+def auto_tag(oa: str, uid: str, text: str):
+    """Tin PH đến → gắn thêm thẻ khớp từ khoá. Chưa khớp thẻ nào → thẻ mặc định (Khác); khớp thẻ thật thì bỏ Khác tự gắn."""
+    c = cfg()
+    if not c.get("tag_on", True) or not oa or not uid:
+        return
+    key = oa + ":" + uid
+    hit = [n for n, _ in match_tags(text, oa)] if text else []
+    dflt = c.get("tag_default") or ""
+    with _lock:
+        cur = _tagmap.get(key) or {}
+        tags, auto = list(cur.get("t") or []), list(cur.get("auto") or [])
+        for n in hit:
+            if n not in tags:
+                tags.append(n)
+                auto.append(n)
+        if hit and dflt in tags and dflt in auto and dflt not in hit:
+            tags.remove(dflt)
+        if not tags and dflt:
+            tags, auto = [dflt], auto + [dflt]
+        add, rm = _set(key, tags, auto)
+    if add or rm:
+        _log_event("Gắn thẻ", uid, ", ".join(["+" + x for x in add] + ["−" + x for x in rm]))
+        _push_zalo(oa, uid, add, rm)
+
+
+def set_tags(oa: str, uid: str, tags: list) -> list:
+    """Tư vấn viên / admin sửa thẻ tay trên Hộp thư."""
+    tags = [str(x).strip()[:40] for x in tags or [] if str(x).strip()]
+    key = oa + ":" + uid
+    with _lock:
+        add, rm = _set(key, tags, [x for x in (_tagmap.get(key) or {}).get("auto") or [] if x in tags])
+    _push_zalo(oa, uid, add, rm)
+    return tags
+
+
+def _push_zalo(oa: str, uid: str, add: list, rm: list):
+    if not cfg().get("tag_zalo") or not (add or rm):
+        return
+
+    def run():
+        con = db.connect()
+        try:
+            tok = access_token(con, oa)
+            for url, names in ((TAG_URL, add), (UNTAG_URL, rm)):
+                for n in names:
+                    req = urllib.request.Request(url, data=json.dumps({"user_id": uid, "tag_name": n}).encode(), method="POST",
+                                                 headers=_api_headers(con, tok, json_body=True))
+                    with urllib.request.urlopen(req, timeout=15) as r:
+                        res = json.loads(r.read().decode())
+                    if res.get("error"):
+                        _log_event("Lỗi gắn thẻ Zalo", uid, f"{n}: {res.get('error')} {res.get('message')}")
+            con.commit()
+        except Exception as e:  # noqa: BLE001
+            _log_event("Lỗi gắn thẻ Zalo", uid, str(e)[:200])
+        finally:
+            con.close()
+    threading.Thread(target=run, daemon=True).start()
