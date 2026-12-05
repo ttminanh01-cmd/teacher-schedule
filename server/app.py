@@ -412,7 +412,8 @@ def duty_pay(ym: str, u=Depends(admin_user), con=Depends(get_con)):
 
 @app.post("/api/admin/duty-pay")
 def duty_pay_save(body: dict = Body(...), u=Depends(admin_user), con=Depends(get_con)):
-    """Bảng lương chuyên viên tháng ym: {key: {name, Sáng, Chiều, Tối}} (giờ) — admin chỉnh tay rồi lưu."""
+    """Bảng lương chuyên viên tháng ym — chỉ lưu các ô admin sửa tay: {key: {name, <ca>: {v, base}}}.
+    base = số giờ tự tính lúc sửa; khi Lịch trực đổi làm số tự tính khác base thì lịch thắng (client bỏ số sửa tay)."""
     ym = body.get("ym") or ""
     if not re.fullmatch(r"\d{4}-\d{2}", ym):
         err("Tháng không hợp lệ")
@@ -420,9 +421,17 @@ def duty_pay_save(body: dict = Body(...), u=Depends(admin_user), con=Depends(get
     for k, v in (body.get("data") or {}).items():
         if not isinstance(v, dict):
             continue
+        hrs = lambda x: max(0.0, min(500.0, float(x or 0)))
         try:
-            data[str(k)[:60]] = {"name": str(v.get("name") or k)[:60],
-                                 **{sh: max(0.0, min(500.0, float(v.get(sh) or 0))) for sh in DUTY_SHIFTS}}
+            row = {"name": str(v.get("name") or k)[:60]}
+            for sh in DUTY_SHIFTS:
+                x = v.get(sh)
+                if isinstance(x, dict):
+                    row[sh] = {"v": hrs(x.get("v")), "base": None if x.get("base") is None else hrs(x.get("base"))}
+                elif x is not None:
+                    row[sh] = hrs(x)   # dữ liệu cũ: số cố định
+            if len(row) > 1:
+                data[str(k)[:60]] = row
         except (TypeError, ValueError):
             err(f"Số giờ không hợp lệ ({k})")
     db.set_setting(con, f"duty_pay_{ym}", json.dumps({"data": data, "updated_at": now_str(), "updated_by": u["name"]}, ensure_ascii=False))
@@ -843,8 +852,7 @@ def update_schedule(sid: int, body: dict = Body(...), u=Depends(admin_user), con
     s = row(con.execute(SCHED_SQL + " WHERE s.id=?", (sid,)))
     if not s:
         err("Không tìm thấy ca", 404)
-    if s["approved_at"]:
-        err("Ca đã được chấm công. Sửa ở mục Chấm công (bỏ duyệt ngày đó trước).")
+    # ca đã chấm công vẫn sửa được (admin): lương tính trực tiếp từ bảng ca nên Bảng lương tự cập nhật
     code = body.get("shift_code") or s["shift_code"]
     if not con.execute("SELECT 1 FROM shift_types WHERE code=?", (code,)).fetchone():
         err("Ca không hợp lệ")
@@ -875,7 +883,7 @@ def update_schedule(sid: int, body: dict = Body(...), u=Depends(admin_user), con
     con.execute('UPDATE schedules SET user_id=?, shift_code=?, start=?, "end"=?, position_id=?, note=?, plan=? WHERE id=?',
                 (uid, code, start, end, pos, note, plan, sid))
     log(con, u, f"Sửa ca {s['date']} của {s['username']}: {s['start']}-{s['end']} → {start}-{end}"
-        + (f", chuyển cho user #{uid}" if uid != s["user_id"] else ""))
+        + (f", chuyển cho user #{uid}" if uid != s["user_id"] else "") + (" (ca đã chấm công)" if s["approved_at"] else ""))
     return {"ok": True, **resync_sheet_day(con, s["date"])}
 
 
@@ -884,10 +892,8 @@ def delete_schedule(sid: int, u=Depends(admin_user), con=Depends(get_con)):
     s = row(con.execute(SCHED_SQL + " WHERE s.id=?", (sid,)))
     if not s:
         err("Không tìm thấy ca", 404)
-    if s["approved_at"]:
-        err("Ca đã được chấm công. Bỏ duyệt ngày đó ở mục Chấm công trước khi xoá.")
     con.execute("DELETE FROM schedules WHERE id=?", (sid,))
-    log(con, u, f"Xoá ca {s['date']} {s['start']}-{s['end']} của {s['username']}")
+    log(con, u, f"Xoá ca {s['date']} {s['start']}-{s['end']} của {s['username']}" + (" (ca đã chấm công)" if s["approved_at"] else ""))
     return {"ok": True, **resync_sheet_day(con, s["date"])}
 
 

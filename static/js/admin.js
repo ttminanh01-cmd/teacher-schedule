@@ -249,10 +249,9 @@ async function aSchedule(v) {
     : toast(r && r.sheet === 'updated' ? `${msg} · đã cập nhật sheet Lịch trực` : msg);
   /* sửa 1 ca đã xếp: người trực, ca, giờ vào / ra, vị trí, ghi chú */
   function editDialog(s) {
-    if (s.approved_at) return toast('Ca này đã chấm công — sửa ở mục Chấm công (bỏ duyệt ngày đó trước)', 'info');
     modal({
       title: `Sửa ca · ${esc(s.username)} · ${dowOf(s.date)} ${fmtDate(s.date)}`,
-      body: `<div class="field"><label>CTV trực (PIC)</label><select class="input" id="es-user">${users.filter(u => u.active || u.id === s.user_id).sort((a, b) => a.username.localeCompare(b.username)).map(u => `<option value="${u.id}" ${u.id === s.user_id ? 'selected' : ''}>${esc(u.username)} · ${esc(u.name)}</option>`).join('')}</select>
+      body: `${s.approved_at ? '<div class="notice" style="margin-top:0">Ca này đã chấm công — sửa / xoá ở đây thì Bảng lương CTV tự cập nhật theo.</div>' : ''}<div class="field"><label>CTV trực (PIC)</label><select class="input" id="es-user">${users.filter(u => u.active || u.id === s.user_id).sort((a, b) => a.username.localeCompare(b.username)).map(u => `<option value="${u.id}" ${u.id === s.user_id ? 'selected' : ''}>${esc(u.username)} · ${esc(u.name)}</option>`).join('')}</select>
           <span class="hint">Đổi ca ngoài web thì chọn người làm thay — hệ thống ghi “Đổi ca: A → B” vào chấm công.</span></div>
         <div class="field"><label>Ca</label><select class="input" id="es-shift">${shifts.map(x => `<option value="${x.code}" ${x.code === s.shift_code ? 'selected' : ''}>${esc(x.name)} (${x.start}–${x.end})</option>`).join('')}</select></div>
         <div class="form-row"><div class="field"><label>Giờ vào</label><input type="time" class="input" id="es-start" value="${s.start}" step="300"></div>
@@ -270,7 +269,7 @@ async function aSchedule(v) {
           close(); sheetToast('Đã sửa ca', r); load();
         });
         $('#es-del', el).onclick = async ev => {
-          if (!(await confirmDialog('Xoá ca này?', `${s.username} · ${fmtDate(s.date)} ${s.start}–${s.end}`, 'Xoá', true))) return;
+          if (!(await confirmDialog('Xoá ca này?', `${s.username} · ${fmtDate(s.date)} ${s.start}–${s.end}${s.approved_at ? ' — ca đã chấm công, lương của ca này sẽ bị trừ khỏi Bảng lương' : ''}`, 'Xoá', true))) return;
           run(ev.currentTarget, async () => { const r = await api(`/admin/schedules/${s.id}`, { method: 'DELETE' }); close(); sheetToast('Đã xoá ca', r); load(); });
         };
       },
@@ -1854,9 +1853,13 @@ async function aDutyPay(v) {
     `<button class="btn" id="dp-csv">${icon('download') || ''} Xuất CSV</button>${canEdit ? '<button class="btn btn-primary" id="dp-save">Lưu bảng lương</button>' : ''}`) + `
     <div class="filters"><select class="input" id="dp-ym" style="width:auto">${monthOptions(ym, -12, 2)}</select><span class="small muted" id="dp-meta"></span></div>
     <div id="dp-body">${loading()}</div>
-    <p class="small muted" style="margin-top:8px">Giờ tự tính: khung giờ ghi trong ngoặc ("18-20h" = 2h, "3 tiếng" = 3h), không ghi thì ${DUTY_HOURS}h/ca; ca Tối trống tính cho ${DUTY_DEFAULT_TOI}. Ô đã sửa tay có nền vàng — bấm "Lưu bảng lương" để giữ; "↺" trả về số tự tính.</p>`;
+    <p class="small muted" style="margin-top:8px">Giờ tự tính: khung giờ ghi trong ngoặc ("18-20h" = 2h, "3 tiếng" = 3h), không ghi thì ${DUTY_HOURS}h/ca; ca Tối trống tính cho ${DUTY_DEFAULT_TOI}. Ô sửa tay có nền vàng — bấm "Lưu bảng lương" để giữ; "↺" trả về số tự tính. Sửa ca ở Lịch trực chuyên viên thì bảng lương tự cập nhật (ô sửa tay của ca đó cũng theo lịch mới).</p>`;
   const f1 = x => Math.round(x * 100) / 100;
-  const val = (p, sh) => saved[p.key] && saved[p.key][sh] != null ? saved[p.key][sh] : f1(p[sh]);
+  // số sửa tay: {v, base}; base khác số tự tính hiện tại (lịch trực đã đổi) → bỏ, theo lịch
+  const ov = (p, sh) => { const x = saved[p.key] && saved[p.key][sh]; if (x == null) return null;
+    return typeof x === 'object' ? (x.base == null || x.base === f1(p[sh]) ? x.v : null) : x; };
+  const val = (p, sh) => { const o = ov(p, sh); return o != null ? o : f1(p[sh]); };
+  const hasOv = p => DUTY_SHIFTS.some(sh => ov(p, sh) != null && +ov(p, sh) !== f1(p[sh]));
   const tot = p => f1(DUTY_SHIFTS.reduce((a, sh) => a + (+val(p, sh) || 0), 0));
   const paint = () => {
     const body = $('#dp-body', v);
@@ -1864,10 +1867,10 @@ async function aDutyPay(v) {
     const sumH = rows.reduce((a, p) => a + tot(p), 0);
     body.innerHTML = `<div class="card"><div class="table-wrap"><table class="table rtable dp-tbl"><thead><tr><th>Nhân sự</th>${DUTY_SHIFTS.map(sh => `<th>${sh}</th>`).join('')}<th>Tổng giờ</th><th>Thành tiền (VNĐ)</th><th>Chi tiết</th></tr></thead><tbody>
       ${rows.map(p => `<tr data-k="${esc(p.key)}"><td data-l="Nhân sự"><b>${esc(p.name)}</b></td>
-        ${DUTY_SHIFTS.map(sh => { const ed = saved[p.key] && saved[p.key][sh] != null && +saved[p.key][sh] !== f1(p[sh]);
+        ${DUTY_SHIFTS.map(sh => { const ed = ov(p, sh) != null && +ov(p, sh) !== f1(p[sh]);
           return `<td data-l="${sh}">${canEdit ? `<input class="input dp-h ${ed ? 'dp-ed' : ''}" type="number" step="0.25" min="0" data-sh="${sh}" value="${val(p, sh)}" title="Tự tính: ${f1(p[sh])}h">` : val(p, sh)}</td>`; }).join('')}
         <td data-l="Tổng giờ"><b class="dp-t">${tot(p)}</b></td><td data-l="Thành tiền"><b class="c-red dp-m">${money(tot(p) * DUTY_RATE)}</b></td>
-        <td data-l="Chi tiết"><details><summary class="small">${p.ca} ca</summary><div class="small muted">${p.list.map(esc).join('<br>')}</div></details>${canEdit && saved[p.key] ? ' <button class="btn btn-sm btn-ghost" data-reset title="Trả về số tự tính">↺</button>' : ''}</td></tr>`).join('')}
+        <td data-l="Chi tiết"><details><summary class="small">${p.ca} ca</summary><div class="small muted">${p.list.map(esc).join('<br>')}</div></details>${canEdit && hasOv(p) ? ' <button class="btn btn-sm btn-ghost" data-reset title="Trả về số tự tính">↺</button>' : ''}</td></tr>`).join('')}
       </tbody><tfoot><tr><th>Tổng</th><th></th><th></th><th></th><th id="dp-th">${f1(sumH)}</th><th id="dp-tm">${money(sumH * DUTY_RATE)}</th><th></th></tr></tfoot></table></div></div>`;
   };
   const load = async () => {
@@ -1877,6 +1880,7 @@ async function aDutyPay(v) {
     saved = s.data || {};
     rows = dutyMonthSummary(r.days, ym);
     Object.keys(saved).forEach(k => { if (!rows.some(p => p.key === k)) rows.push({ key: k, name: saved[k].name || k, 'Sáng': 0, 'Chiều': 0, 'Tối': 0, ca: 0, list: ['(thêm tay)'] }); });
+    rows = rows.filter(p => p.ca || DUTY_SHIFTS.some(sh => +val(p, sh)));   // người đã bỏ khỏi lịch + số sửa tay đã cũ → ẩn
     $('#dp-meta', v).textContent = s.updated_at ? `Đã lưu ${fmtDate(s.updated_at.slice(0, 10))} ${s.updated_at.slice(11, 16)}${s.updated_by ? ' · ' + s.updated_by : ''}` : 'Chưa lưu — đang hiện số tự tính';
     paint();
   };
@@ -1884,7 +1888,8 @@ async function aDutyPay(v) {
   $('#dp-body', v).addEventListener('input', e => {
     const inp = e.target.closest('.dp-h'); if (!inp) return;
     const tr = inp.closest('tr'), p = rows.find(x => x.key === tr.dataset.k);
-    (saved[p.key] ||= { name: p.name })[inp.dataset.sh] = inp.value === '' ? 0 : +inp.value;
+    const sh = inp.dataset.sh, nv = inp.value === '' ? 0 : +inp.value, row = (saved[p.key] ||= { name: p.name });
+    if (nv === f1(p[sh])) delete row[sh]; else row[sh] = { v: nv, base: f1(p[sh]) };
     inp.classList.toggle('dp-ed', +inp.value !== f1(p[inp.dataset.sh]));
     $('.dp-t', tr).textContent = tot(p); $('.dp-m', tr).textContent = money(tot(p) * DUTY_RATE);
     const sumH = rows.reduce((a, q) => a + tot(q), 0);
@@ -1896,7 +1901,8 @@ async function aDutyPay(v) {
   });
   $('#dp-save', v) && ($('#dp-save', v).onclick = e => run(e.currentTarget, async () => {
     const data = {};
-    rows.forEach(p => { data[p.key] = { name: p.name, ...Object.fromEntries(DUTY_SHIFTS.map(sh => [sh, +val(p, sh) || 0])) }; });
+    // chỉ lưu ô sửa tay (khác số tự tính) — còn lại luôn tính theo Lịch trực
+    rows.forEach(p => DUTY_SHIFTS.forEach(sh => { const o = ov(p, sh); if (o != null && +o !== f1(p[sh])) (data[p.key] ||= { name: p.name })[sh] = { v: +o, base: f1(p[sh]) }; }));
     await api('/admin/duty-pay', { method: 'POST', body: { ym, data } });
     toast(`Đã lưu lương chuyên viên ${fmtYM(ym)}`); load();
   }));
