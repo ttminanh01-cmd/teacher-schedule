@@ -398,7 +398,7 @@ const App = {
       <aside class="sidebar" id="sidebar">
         <div class="brand"><div class="brand-mark">C</div><div>${c.brand}<small>${c.subtitle}</small></div></div>
         <nav class="nav" id="nav">${this.nav.map(g => `<div class="nav-group">${g.group}</div>` +
-          g.items.map(i => `<a href="#${i.id}" data-id="${i.id}">${icon(i.icon)}<span>${i.label}</span><span class="count" data-count="${i.id}" hidden></span></a>`).join('')).join('')}</nav>
+          g.items.filter(i => !i.hidden).map(i => `<a href="#${i.id}" data-id="${i.id}">${icon(i.icon)}<span>${i.label}</span><span class="count" data-count="${i.id}" hidden></span></a>`).join('')).join('')}</nav>
         ${STAFF_ROLES.includes(user.role) ? `<a class="switch-portal" id="switch-portal" href="/${c.role === 'admin' ? 'ctv' : 'admin'}">${icon(c.role === 'admin' ? 'users' : 'grid')}<span>${c.role === 'admin' ? 'Xem trang CTV' : 'Sang trang Quản trị'}</span>${icon('chevR')}</a>` : ''}
         <div class="user-box">
           <button class="user-btn" id="user-btn" aria-haspopup="true"><div class="avatar">${initials(user.name)}</div>
@@ -490,7 +490,7 @@ const App = {
     const items = this.nav.flatMap(g => g.items);
     if (location.hash === '#pip') history.replaceState(null, '', this.config.role === 'admin' ? '#qcctv' : '#nhanxetqc');   // link cũ
     const item = items.find(i => i.id === location.hash.slice(1)) || items[0];
-    $$('#nav a').forEach(a => a.classList.toggle('active', a.dataset.id === item.id));
+    $$('#nav a').forEach(a => a.classList.toggle('active', a.dataset.id === (item.navAs || item.id)));
     // sub admin ở mục chỉ xem: ẩn các nút thêm / sửa / xoá (server cũng chặn)
     document.body.classList.toggle('ro-page', this.user.role === 'subadmin' && !(item.write || []).includes('subadmin'));
     this.toggleNav(false);
@@ -640,31 +640,32 @@ function parseDutyPaste(text) {
   return { days, from: ds[0], to: ds[ds.length - 1], n: ds.length, filled, rows: found };
 }
 const dutyWho = L => (L || []).map(x => x.def ? `${esc(x.who)} <span class="muted small">(mặc định)</span>` : esc(x.who).replace(/\n/g, '<br>')).join('<br>');
-function dutyWeekHTML(days, dates, ym) {
+function dutyWeekHTML(days, dates, ym, edit = false) {
   const today = todayStr(), out = d => ym && !d.startsWith(ym);
+  const ed = (d, sh) => edit && !out(d) ? ` data-cell="${d}|${sh}" title="Bấm để sửa ${sh} ${fmtDM(d)}"` : '';
   const table = `<div class="table-wrap duty-tbl"><table class="table tw">
     <thead><tr><th></th>${dates.map(d => `<th class="${d === today ? 'tw-today' : ''} ${out(d) ? 'duty-out' : ''}">${dowOf(d)}<br><b>${fmtDM(d)}</b></th>`).join('')}</tr></thead>
     <tbody>${DUTY_SHIFTS.map(sh => `<tr><th class="tw-shift">${sh}</th>${dates.map(d => {
-      const L = out(d) ? null : dutyCell(days, d, sh); return `<td class="${d === today ? 'tw-today' : ''} ${out(d) ? 'duty-out' : ''}">${L ? `<div class="duty-who">${dutyWho(L)}</div>` : ''}</td>`;
+      const L = out(d) ? null : dutyCell(days, d, sh); return `<td class="${d === today ? 'tw-today' : ''} ${out(d) ? 'duty-out' : ''} ${ed(d, sh) ? 'duty-ed' : ''}"${ed(d, sh)}>${L ? `<div class="duty-who">${dutyWho(L)}</div>` : edit && !out(d) ? '<span class="muted small">+</span>' : ''}</td>`;
     }).join('')}</tr>`).join('')}</tbody></table></div>`;
   // điện thoại: mỗi ngày 1 thẻ (không cuộn ngang)
   const list = `<div class="duty-list">${dates.filter(d => !out(d)).map(d => `<div class="duty-day ${d === today ? 'today' : ''}"><div class="duty-dh">${dowOf(d)} <b>${fmtDM(d)}</b>${d === today ? ' <span class="badge blue">Hôm nay</span>' : ''}</div>
-    ${DUTY_SHIFTS.filter(sh => dutyCell(days, d, sh)).map(sh => `<div class="duty-row"><span class="duty-sh">${sh}</span><span>${dutyWho(dutyCell(days, d, sh))}</span></div>`).join('')}</div>`).join('')}</div>`;
+    ${DUTY_SHIFTS.filter(sh => edit || dutyCell(days, d, sh)).map(sh => `<div class="duty-row ${edit ? 'duty-ed' : ''}"${ed(d, sh)}><span class="duty-sh">${sh}</span><span>${dutyCell(days, d, sh) ? dutyWho(dutyCell(days, d, sh)) : '<span class="muted">+ thêm</span>'}</span></div>`).join('')}</div>`).join('')}</div>`;
   return table + list;
 }
 // cả tháng: mỗi tuần (T2–CN) 1 bảng; ngày ngoài tháng để trống
-function dutyMonthHTML(days, ym) {
+function dutyMonthHTML(days, ym, edit = false) {
   const [y, m] = ym.split('-').map(Number), first = new Date(y, m - 1, 1), last = new Date(y, m, 0);
   let wk = mondayOf(first), out = '';
   while (wk <= last) {
     const dates = Array.from({ length: 7 }, (_, i) => ymd(addDays(wk, i)));
-    out += `<div class="duty-week">${dutyWeekHTML(days, dates, ym)}</div>`;
+    out += `<div class="duty-week">${dutyWeekHTML(days, dates, ym, edit)}</div>`;
     wk = addDays(wk, 7);
   }
   return out;
 }
 function dutySpecView(box, { canImport = false } = {}) {
-  let ym = ymOf(new Date());
+  let ym = ymOf(new Date()), cur = {};
   box.innerHTML = `<div class="filters">
       <button class="btn btn-icon" data-m="-1" aria-label="Tháng trước">${icon('chevL')}</button>
       <button class="btn" data-m="0">Tháng này</button>
@@ -678,7 +679,8 @@ function dutySpecView(box, { canImport = false } = {}) {
     $('.duty-body', box).innerHTML = loading();
     try {
       const r = await api('/duty-spec', { query: { start: ym + '-01', days: n } });
-      $('.duty-body', box).innerHTML = Object.keys(r.days).length ? `<div class="card">${dutyMonthHTML(r.days, ym)}</div>`
+      cur = r.days;
+      $('.duty-body', box).innerHTML = Object.keys(r.days).length ? `<div class="card">${dutyMonthHTML(r.days, ym, canImport)}</div>${canImport ? '<p class="small muted" style="margin-top:6px">Bấm vào từng ô (ngày × ca) để sửa.</p>' : ''}`
         : `<div class="card">${emptyState(`${fmtYM(ym)} chưa có lịch trực chuyên viên` + (canImport ? ' — bấm “Dán lịch tháng từ sheet”' : ''))}</div>`;
       $('.duty-meta', box).textContent = r.updated_at ? `Cập nhật ${fmtDate(r.updated_at.slice(0, 10))} ${r.updated_at.slice(11, 16)}${r.updated_by ? ' · ' + r.updated_by : ''}` : '';
       const t = $('.duty-week .tw-today', box); if (t) t.closest('.duty-week').scrollIntoView({ block: 'nearest' });
@@ -688,6 +690,8 @@ function dutySpecView(box, { canImport = false } = {}) {
     const b = e.target.closest('[data-m]');
     if (b) { const k = +b.dataset.m, [y, m] = ym.split('-').map(Number); ym = k ? ymOf(new Date(y, m - 1 + k, 1)) : ymOf(new Date()); load(); }
     if (e.target.closest('[data-imp]')) dutyImportDialog(to => { if (to) ym = to.slice(0, 7); load(); });
+    const c = canImport && e.target.closest('[data-cell]');
+    if (c) { const [d, sh] = c.dataset.cell.split('|'); dutyCellDialog(cur, d, sh, load); }
   };
   load();
 }
@@ -722,6 +726,26 @@ function dutyMonthSummary(days, ym) {
     });
   })));
   return Object.values(P).sort((a, b) => a.name.localeCompare(b.name));
+}
+// sửa 1 ca của 1 ngày: mỗi dòng 1 người (ghi chú giờ trong ngoặc nếu cần); ca Tối để trống = AnhTTM2
+function dutyCellDialog(days, d, sh, done) {
+  const L = (days[d] || {})[sh] || [], pos = (L[0] && L[0].pos) || 'Trực Page + Hotline';
+  const m = modal({
+    title: `Sửa ca ${sh} · ${dowOf(d)} ${fmtDate(d)}`,
+    body: `<div class="field"><label>Chuyên viên trực (mỗi người 1 dòng)</label>
+      <textarea class="input full" id="dc-who" rows="4" placeholder="${sh === 'Tối' ? `Để trống = ${DUTY_DEFAULT_TOI}` : 'Để trống = không có ai'}">${esc(L.map(x => x.who).join('\n'))}</textarea></div>
+      <p class="small muted" style="margin:6px 0 0">Ghi giờ trong ngoặc nếu không trực đủ ca, vd <code>Nganpt2 (18-20h)</code> — Lương CV tự tính theo giờ này (không ghi = ${DUTY_HOURS}h).</p>`,
+    footer: `<button class="btn" data-close>Huỷ</button><button class="btn btn-primary" id="dc-save">Lưu</button>`,
+  });
+  const ta = $('#dc-who', m.el);
+  ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  $('#dc-save', m.el).onclick = e => run(e.currentTarget, async () => {
+    const who = ta.value.split('\n').map(x => x.trim()).filter(Boolean).join('\n');
+    const day = JSON.parse(JSON.stringify(days[d] || {}));
+    if (who) day[sh] = [{ pos, who }]; else delete day[sh];
+    await api('/admin/duty-spec', { method: 'POST', body: { days: { [d]: day } } });
+    toast(`Đã lưu ca ${sh} ${fmtDM(d)}`); m.close(); done && done();
+  });
 }
 function dutyImportDialog(done) {
   let parsed = null;

@@ -75,7 +75,8 @@ def current_user(request: Request, authorization: str = Header(default=""), con=
 SUB_READ = ("/api/admin/dashboard", "/api/admin/users", "/api/admin/catalog", "/api/admin/availability", "/api/admin/schedules",
             "/api/admin/week", "/api/admin/month", "/api/admin/salary", "/api/admin/qc", "/api/admin/pip",
             "/api/admin/docs", "/api/admin/handbook", "/api/admin/zalo", "/api/admin/duty-pay")
-SUB_WRITE = ("/api/admin/qc", "/api/admin/pip", "/api/admin/view-as", "/api/admin/handbook/edits", "/api/admin/zalo")
+SUB_WRITE = ("/api/admin/qc", "/api/admin/pip", "/api/admin/view-as", "/api/admin/handbook/edits", "/api/admin/zalo",
+             "/api/admin/duty-spec")   # sub admin dán / sửa Lịch trực chuyên viên
 STAFF = ("admin", "subadmin")
 
 

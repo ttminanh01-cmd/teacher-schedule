@@ -17,8 +17,7 @@ async function viewAsCTV(uid) {
 async function refreshSwapCount() {
   const [list, pip] = await Promise.all([api('/admin/swaps').catch(() => []), api('/admin/pip/unread').catch(() => ({}))]);
   App.setCount('swaps', list.filter(s => s.status === 'pending').length);
-  App.setCount('qcctv', pip.unread || 0);
-  App.setCount('qc', pip.qc_unread || 0);
+  qcCount('pip', pip.unread || 0); qcCount('qc', pip.qc_unread || 0);
 }
 
 /* =========================================================
@@ -818,7 +817,39 @@ async function monthSheetDialog(ym, userId, after) {
   });
 }
 
-async function aSalary(v) {
+/* Xếp lịch: 3 tab Xếp lịch | Lịch rảnh CTV | Lịch trực chuyên viên — mỗi tab là 1 route (#schedule / #availability / #duty)
+   để quyền sub admin theo từng tab (Lịch trực chuyên viên: sub admin sửa được) và các link #availability cũ vẫn chạy */
+function schedTabs(v, t) {
+  const T = [['schedule', 'Xếp lịch', aSchedule], ['availability', 'Lịch rảnh CTV', aAvailability], ['duty', 'Lịch trực chuyên viên', aDuty]];
+  v.innerHTML = `<div class="doc-tabs" role="tablist" style="margin-bottom:12px">${T.map(([id, l]) => `<a role="tab" class="${id === t ? 'active' : ''}" aria-selected="${id === t}" href="#${id}">${l}</a>`).join('')}</div><div id="st-body"></div>`;
+  T.find(x => x[0] === t)[2]($('#st-body', v));
+}
+
+/* QC CTV: 2 tab QC CTV (nhận xét theo ca) | Lỗi QC — mỗi tab 1 route (#qcctv / #qc); số chưa đọc cộng chung trên menu */
+const QCN = { pip: 0, qc: 0 };
+function qcCount(k, n) {
+  QCN[k] = n; App.setCount('qcctv', QCN.pip + QCN.qc);
+  const b = $(`[data-qctab="${k}"]`); if (b) { b.hidden = !n; b.textContent = n; }
+}
+function qcTabs(v, t) {
+  const T = [['qcctv', 'QC CTV', aPIP, 'pip'], ['qc', 'Lỗi QC', aQC, 'qc']];
+  v.innerHTML = `<div class="doc-tabs" role="tablist" style="margin-bottom:12px">${T.map(([id, l, , k]) => `<a role="tab" class="${id === t ? 'active' : ''}" aria-selected="${id === t}" href="#${id}">${l} <span class="count" data-qctab="${k}" ${QCN[k] ? '' : 'hidden'}>${QCN[k]}</span></a>`).join('')}</div><div id="qt-body"></div>`;
+  T.find(x => x[0] === t)[2]($('#qt-body', v));
+}
+
+/* Bảng lương: tab Lương CTV | Lương CV (chuyên viên) */
+function aSalary(v) {
+  let t = store.get('salary_tab') === 'cv' ? 'cv' : 'ctv';
+  v.innerHTML = `<div class="doc-tabs" id="sal-tabs" role="tablist" style="margin-bottom:12px"><button role="tab" data-t="ctv">Lương CTV</button><button role="tab" data-t="cv">Lương CV</button></div><div id="sal-body"></div>`;
+  const show = () => {
+    $$('#sal-tabs button', v).forEach(b => { const on = b.dataset.t === t; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); });
+    const box = $('#sal-body', v); box.innerHTML = '';
+    (t === 'cv' ? aDutyPay : aSalaryCTV)(box);
+  };
+  $('#sal-tabs', v).onclick = e => { const b = e.target.closest('[data-t]'); if (!b || b.dataset.t === t) return; t = b.dataset.t; store.set('salary_tab', t); show(); };
+  show();
+}
+async function aSalaryCTV(v) {
   const now = new Date();
   let ym = ymOf(now), data = null, view = 'month', personId = null, users = [];
   v.innerHTML = pageHead('Bảng lương', 'Lương tính theo bảng chấm công đã duyệt (theo PIC): giờ × đơn giá − phạt lỗi QC + lương CTV gọi.') + `
@@ -1654,7 +1685,7 @@ async function aPIP(v) {
       <div class="filters"><div class="seg" id="tabs"></div><div class="search">${icon('search')}<input class="input" id="q" placeholder="Tìm CTV"></div></div>
       <div class="card" id="body">${loading()}</div>`;
     [plans, users] = await Promise.all([api('/admin/pip'), users.length ? users : api('/admin/users')]);
-    App.setCount('qcctv', plans.reduce((a, p) => a + p.unread, 0));
+    qcCount('pip', plans.reduce((a, p) => a + p.unread, 0));
     const paint = () => {
       const n = { active: plans.filter(p => p.status === 'active').length };
       n.closed = plans.length - n.active;
@@ -1814,7 +1845,7 @@ async function aPIP(v) {
 async function aDutyPay(v) {
   let ym = ymOf(new Date()), rows = [], saved = {};
   const canEdit = App.user.role === 'admin';
-  v.innerHTML = pageHead('Lương chuyên viên', `Tổng hợp cuối tháng từ Lịch trực chuyên viên · đơn giá ${money(DUTY_RATE)}/giờ.`,
+  v.innerHTML = pageHead('Lương CV (chuyên viên)', `Tổng hợp cuối tháng từ Lịch trực chuyên viên · đơn giá ${money(DUTY_RATE)}/giờ.`,
     `<button class="btn" id="dp-csv">${icon('download') || ''} Xuất CSV</button>${canEdit ? '<button class="btn btn-primary" id="dp-save">Lưu bảng lương</button>' : ''}`) + `
     <div class="filters"><select class="input" id="dp-ym" style="width:auto">${monthOptions(ym, -12, 2)}</select><span class="small muted" id="dp-meta"></span></div>
     <div id="dp-body">${loading()}</div>
@@ -1871,8 +1902,8 @@ async function aDutyPay(v) {
 
 /* Lịch trực chuyên viên: admin dán từ Google Sheet (sub admin chỉ xem) */
 function aDuty(v) {
-  v.innerHTML = pageHead('Lịch trực chuyên viên', 'Dán (Ctrl+V) lịch trực chuyên viên từ Google Sheet. CTV thấy ở Lịch team (hàng Chuyên viên đầu tiên, tô màu). Ca Tối trống = AnhTTM2. Lương tính ở mục Lương chuyên viên.') + '<div id="duty"></div>';
-  dutySpecView($('#duty', v), { canImport: App.user.role === 'admin' });
+  v.innerHTML = pageHead('Lịch trực chuyên viên', 'Dán (Ctrl+V) lịch trực chuyên viên từ Google Sheet. CTV thấy ở Lịch team (hàng Chuyên viên đầu tiên, tô màu). Ca Tối trống = AnhTTM2. Lương tính ở Bảng lương → tab Lương CV.') + '<div id="duty"></div>';
+  dutySpecView($('#duty', v), { canImport: ['admin', 'subadmin'].includes(App.user.role) });
 }
 
 /* Tra cứu Admin ICL: admin có thêm tab "Cấp quyền" — chọn tài khoản nào được dùng (đang thử nghiệm, chưa mở cho tất cả) */
@@ -2383,17 +2414,17 @@ App.start({
   nav: [
     { group: 'Vận hành', items: [
       { id: 'dashboard', roles: ['subadmin'], label: 'Tổng quan', icon: 'home', render: aDashboard },
-      { id: 'schedule', roles: ['subadmin'], label: 'Xếp lịch', icon: 'calendar', render: aSchedule },
-      { id: 'duty', roles: ['subadmin'], label: 'Lịch trực chuyên viên', icon: 'calendar', render: aDuty },
-      { id: 'availability', roles: ['subadmin'], label: 'Lịch rảnh CTV', icon: 'checkSquare', render: aAvailability },
+      { id: 'schedule', roles: ['subadmin'], label: 'Xếp lịch', icon: 'calendar', render: v => schedTabs(v, 'schedule') },
+      // 2 tab trong Xếp lịch (ẩn khỏi menu, mở bằng #availability / #duty)
+      { id: 'availability', roles: ['subadmin'], hidden: true, navAs: 'schedule', label: 'Lịch rảnh CTV', icon: 'checkSquare', render: v => schedTabs(v, 'availability') },
+      { id: 'duty', roles: ['subadmin'], write: ['subadmin'], hidden: true, navAs: 'schedule', label: 'Lịch trực chuyên viên', icon: 'calendar', render: v => schedTabs(v, 'duty') },
       { id: 'timesheet', label: 'Chấm công', icon: 'clock', render: aTimesheet },
       { id: 'swaps', label: 'Duyệt đổi ca', icon: 'swap', render: aSwaps },
-      { id: 'qcctv', roles: ['subadmin'], write: ['subadmin'], label: 'QC CTV', icon: 'target', render: aPIP },
+      { id: 'qcctv', roles: ['subadmin'], write: ['subadmin'], label: 'QC CTV', icon: 'target', render: v => qcTabs(v, 'qcctv') },
+      { id: 'qc', roles: ['subadmin'], write: ['subadmin'], hidden: true, navAs: 'qcctv', label: 'Lỗi QC', icon: 'alert', render: v => qcTabs(v, 'qc') },   // tab trong QC CTV
     ] },
     { group: 'Tài chính', items: [
-      { id: 'qc', roles: ['subadmin'], write: ['subadmin'], label: 'Lỗi QC', icon: 'alert', render: aQC },
       { id: 'salary', roles: ['subadmin'], label: 'Bảng lương', icon: 'wallet', render: aSalary },
-      { id: 'dutypay', roles: ['subadmin'], label: 'Lương chuyên viên', icon: 'wallet', render: aDutyPay },
     ] },
     { group: 'Hệ thống', items: [
       { id: 'users', roles: ['subadmin'], label: 'Nhân sự', icon: 'users', render: aUsers },
