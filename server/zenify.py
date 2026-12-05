@@ -134,11 +134,11 @@ STATUS = {1: "Đang gửi", 2: "Đã gửi", 3: "Gửi lỗi", 4: "Thành công"
 VN = 7 * 3600
 
 
-def _vn(iso: str) -> str:
-    """'2026-11-17T06:27:17.094Z' (UTC) → '2026-11-17 13:27' (giờ VN)."""
+def _vn(iso: str, sec: bool = False) -> str:
+    """'2026-11-17T06:27:17.094Z' (UTC) → '2026-11-17 13:27' (giờ VN; sec=True → kèm giây)."""
     try:
         t = calendar.timegm(time.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S")) + VN
-        return time.strftime("%Y-%m-%d %H:%M", time.gmtime(t))
+        return time.strftime("%Y-%m-%d %H:%M:%S" if sec else "%Y-%m-%d %H:%M", time.gmtime(t))
     except (TypeError, ValueError):
         return iso or ""
 
@@ -172,6 +172,10 @@ def zns_sent(phone: str, day: str, details: int = 8) -> list:
             "template_name": "", "status": st, "status_text": STATUS.get(st, str(st or "")),
             "ok": st in (2, 4), "note": r.get("note") or "", "error": r.get("reason") or "",
             "sent_at": _vn(r.get("created_at")), "content": "", "fields": {},
+            # để hiện giống "Chi tiết tin nhắn" của Zenify
+            "oa_id": (r.get("from") or {}).get("oa_id") or "", "source": r.get("source") or "", "price": r.get("price"),
+            "sent_full": _vn(r.get("created_at"), True), "updated_full": "", "campaign": "", "type": "",
+            "tracking_id": "", "template_content": "",
         }
         if i < details and item["id"]:
             try:
@@ -179,6 +183,11 @@ def zns_sent(phone: str, day: str, details: int = 8) -> list:
                 item["template_name"] = d.get("template_name") or ""
                 item["fields"] = d.get("template_data") if isinstance(d.get("template_data"), dict) else {}
                 item["content"] = _render(d.get("template_content"), item["fields"])
+                item["template_content"] = d.get("template_content") or ""
+                item["campaign"] = d.get("campaign_name") or ""
+                item["type"] = d.get("type") or ""
+                item["tracking_id"] = d.get("tracking_id") or ""
+                item["updated_full"] = _vn(d.get("updated_at"), True) if d.get("updated_at") else ""
             except ZenifyError:
                 pass
         item["leave"] = is_leave(item["template_name"])
