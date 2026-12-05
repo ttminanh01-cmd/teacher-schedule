@@ -1072,3 +1072,17 @@ td.duty-ed:hover, .duty-row.duty-ed:hover { background: color-mix(in srgb, var(-
 /* Lịch làm của tôi: ca chuyên viên (không bấm được) */
 .chip.cv-chip { cursor: default; background: color-mix(in srgb, #f5c400 14%, var(--surface)); border-color: color-mix(in srgb, #f5c400 50%, var(--border)); }
 .chip.cv-chip b { display: flex; gap: 6px; align-items: center; }
+/* Lịch trực chuyên viên (admin, cả tháng): bảng gọn, cột vừa tên */
+.duty-mt { border-collapse: collapse; table-layout: fixed; width: auto; font-size: 13px; }
+.duty-mt col { width: 116px; } .duty-mt col.duty-c0 { width: 62px; }
+.duty-mt th, .duty-mt td { padding: 4px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; }
+.duty-mt .duty-wh th { padding-top: 12px; font-size: 12px; font-weight: 500; color: var(--muted); border-bottom: 1px solid var(--border); white-space: nowrap; }
+.duty-mt .duty-wh th b { color: var(--text); }
+.duty-mt tr:first-child th { padding-top: 6px; }
+.duty-mt td.tw-today, .duty-mt th.tw-today { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.duty-mt .duty-out { opacity: .3; }
+.duty-mt td.duty-ed:hover { background: color-mix(in srgb, var(--blue) 12%, transparent); }
+.duty-plus { color: var(--muted); visibility: hidden; } .duty-mt td.duty-ed:hover .duty-plus { visibility: visible; }
+.duty-mt .duty-p { overflow: hidden; text-overflow: ellipsis; }
+.duty-mt .duty-sh { min-width: 0; }
+.card:has(> .duty-tbl .duty-mt) { width: fit-content; max-width: 100%; padding: 0 4px 6px; }

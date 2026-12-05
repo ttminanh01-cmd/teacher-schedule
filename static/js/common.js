@@ -660,6 +660,39 @@ function dutyWeekHTML(days, dates, ym, edit = false) {
   return table + list;
 }
 // cả tháng: mỗi tuần (T2–CN) 1 bảng; ngày ngoài tháng để trống
+// cả tháng trong 1 bảng (cột ngày rộng cố định, thẳng hàng giữa các tuần): mỗi tuần = 1 hàng ngày + 3 hàng ca
+function dutyMonthHTML(days, ym, edit = false) {
+  const [y, m] = ym.split('-').map(Number), first = new Date(y, m - 1, 1), last = new Date(y, m, 0);
+  const today = todayStr(), out = d => !d.startsWith(ym);
+  const ed = (d, sh) => edit && !out(d) ? ` data-cell="${d}|${sh}" title="Bấm để sửa ${sh} ${fmtDM(d)}"` : '';
+  const weeks = [];
+  for (let wk = mondayOf(first); wk <= last; wk = addDays(wk, 7)) weeks.push(Array.from({ length: 7 }, (_, i) => ymd(addDays(wk, i))));
+  const cls = d => `${d === today ? 'tw-today' : ''} ${out(d) ? 'duty-out' : ''}`;
+  const table = `<div class="table-wrap duty-tbl"><table class="duty-mt"><colgroup><col class="duty-c0">${'<col>'.repeat(7)}</colgroup><tbody>
+    ${weeks.map(dates => `<tr class="duty-wh"><th></th>${dates.map(d => `<th class="${cls(d)}">${dowOf(d)} <b>${fmtDM(d)}</b></th>`).join('')}</tr>
+      ${DUTY_SHIFTS.map(sh => `<tr><th>${dutyChip(sh)}</th>${dates.map(d => {
+        const L = out(d) ? null : dutyCell(days, d, sh);
+        return `<td class="${cls(d)} ${ed(d, sh) ? 'duty-ed' : ''}"${ed(d, sh)}>${L ? dutyWho(L) : edit && !out(d) ? '<span class="duty-plus">+</span>' : ''}</td>`;
+      }).join('')}</tr>`).join('')}`).join('')}
+  </tbody></table></div>`;
+  // điện thoại: mỗi ngày 1 thẻ
+  const list = weeks.map(dates => dutyWeekHTML(days, dates, ym, edit).split('<div class="duty-list">')[1]).map(x => `<div class="duty-list">${x}`).join('');
+  return table + list;
+}
+function dutyWeekHTML(days, dates, ym, edit = false) {
+  const today = todayStr(), out = d => ym && !d.startsWith(ym);
+  const ed = (d, sh) => edit && !out(d) ? ` data-cell="${d}|${sh}" title="Bấm để sửa ${sh} ${fmtDM(d)}"` : '';
+  const table = `<div class="table-wrap duty-tbl"><table class="table tw">
+    <thead><tr><th></th>${dates.map(d => `<th class="${d === today ? 'tw-today' : ''} ${out(d) ? 'duty-out' : ''}">${dowOf(d)}<br><b>${fmtDM(d)}</b></th>`).join('')}</tr></thead>
+    <tbody>${DUTY_SHIFTS.map(sh => `<tr><th class="tw-shift">${sh}</th>${dates.map(d => {
+      const L = out(d) ? null : dutyCell(days, d, sh); return `<td class="${d === today ? 'tw-today' : ''} ${out(d) ? 'duty-out' : ''} ${ed(d, sh) ? 'duty-ed' : ''}"${ed(d, sh)}>${L ? `<div class="duty-who">${dutyWho(L)}</div>` : edit && !out(d) ? '<span class="muted small">+</span>' : ''}</td>`;
+    }).join('')}</tr>`).join('')}</tbody></table></div>`;
+  // điện thoại: mỗi ngày 1 thẻ (không cuộn ngang)
+  const list = `<div class="duty-list">${dates.filter(d => !out(d)).map(d => `<div class="duty-day ${d === today ? 'today' : ''}"><div class="duty-dh">${dowOf(d)} <b>${fmtDM(d)}</b>${d === today ? ' <span class="badge blue">Hôm nay</span>' : ''}</div>
+    ${DUTY_SHIFTS.filter(sh => edit || dutyCell(days, d, sh)).map(sh => `<div class="duty-row ${edit ? 'duty-ed' : ''}"${ed(d, sh)}>${dutyChip(sh)}<span>${dutyCell(days, d, sh) ? dutyWho(dutyCell(days, d, sh)) : '<span class="muted">+ thêm</span>'}</span></div>`).join('')}</div>`).join('')}</div>`;
+  return table + list;
+}
+// cả tháng: mỗi tuần (T2–CN) 1 bảng; ngày ngoài tháng để trống
 function dutyMonthHTML(days, ym, edit = false) {
   const [y, m] = ym.split('-').map(Number), first = new Date(y, m - 1, 1), last = new Date(y, m, 0);
   let wk = mondayOf(first), out = '';
