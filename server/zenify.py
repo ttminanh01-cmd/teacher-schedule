@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 AUTH = "https://apihub.zenify.vn"
 API = "https://api.zenify.vn"
@@ -154,43 +155,106 @@ def is_leave(template_name: str) -> bool:
     return "nghỉ" in n or "nghi hoc" in n or "nghỉ học" in n
 
 
+# mẫu ZNS báo GV nghỉ — luôn có mã HV (STID) trong dữ liệu tin → tìm được kể cả khi gửi tới SĐT người giám hộ
+LEAVE_TEMPLATES = ("650576",)
+_DETAIL: dict = {}          # id → chi tiết tin (không đổi sau khi gửi xong) — giữ trong RAM
+_DETAIL_LOCK = threading.Lock()
+_LEAVE_DAY: dict = {}      # (mẫu, ngày đã qua) → tin báo nghỉ trong ngày
+
+
+def _item(r: dict, ph: str = "") -> dict:
+    st = r.get("status")
+    return {
+        "id": r.get("id"), "oa": (r.get("from") or {}).get("oa_name") or "",
+        "phone": (r.get("to") or {}).get("phone_number") or ph, "template_id": r.get("template_id"),
+        "template_name": "", "status": st, "status_text": STATUS.get(st, str(st or "")),
+        "ok": st in (2, 4), "note": r.get("note") or "", "error": r.get("reason") or "",
+        "sent_at": _vn(r.get("created_at")), "content": "", "fields": {},
+        # để hiện giống "Chi tiết tin nhắn" của Zenify
+        "oa_id": (r.get("from") or {}).get("oa_id") or "", "source": r.get("source") or "", "price": r.get("price"),
+        "sent_full": _vn(r.get("created_at"), True), "updated_full": "", "campaign": "", "type": "",
+        "tracking_id": "", "template_content": "", "leave": False,
+    }
+
+
+def _detail(item: dict) -> dict:
+    """Điền nội dung tin từ /zns-detail/{id} (có cache theo id khi tin đã ở trạng thái cuối)."""
+    zid = item.get("id")
+    if not zid:
+        return item
+    with _DETAIL_LOCK:
+        d = _DETAIL.get(zid)
+    if d is None:
+        try:
+            d = _call("GET", f"/v2/report/zns-detail/{zid}").get("data") or {}
+        except ZenifyError:
+            return item
+        if d.get("status") in (3, 4, 5):
+            with _DETAIL_LOCK:
+                if len(_DETAIL) > 5000:
+                    _DETAIL.clear()
+                _DETAIL[zid] = d
+    item["template_name"] = d.get("template_name") or ""
+    item["fields"] = d.get("template_data") if isinstance(d.get("template_data"), dict) else {}
+    item["content"] = _render(d.get("template_content"), item["fields"])
+    item["template_content"] = d.get("template_content") or ""
+    item["campaign"] = d.get("campaign_name") or ""
+    item["type"] = d.get("type") or ""
+    item["tracking_id"] = d.get("tracking_id") or ""
+    item["updated_full"] = _vn(d.get("updated_at"), True) if d.get("updated_at") else ""
+    item["leave"] = is_leave(item["template_name"])
+    return item
+
+
+def _list(body: dict, day: str, max_pages: int = 10) -> list:
+    """Báo cáo ZNS (lấy rộng ±1 ngày vì không rõ Zenify lọc theo UTC hay giờ VN, rồi lọc theo ngày giờ VN)."""
+    rows, page = [], 1
+    while page <= max_pages:
+        j = _call("POST", "/v2/report/zns-detail", {**body, "date_from": _shift(day, -1), "date_to": _shift(day, 1),
+                                                    "page": page, "page_size": 100})
+        d = j.get("data") or {}
+        L = d.get("list") or []
+        rows += L
+        if len(L) < 100 or len(rows) >= (d.get("total") or 0):
+            break
+        page += 1
+    return [r for r in rows if _vn(r.get("created_at"))[:10] == day]
+
+
 def zns_sent(phone: str, day: str, details: int = 8) -> list:
     """ZNS gửi tới SĐT trong ngày `day` (YYYY-MM-DD theo giờ VN), kèm nội dung tin PH nhận."""
     ph = phone84(phone)
     if not ph:
         return []
-    # không rõ Zenify lọc ngày theo UTC hay giờ VN → lấy rộng ±1 ngày rồi tự lọc theo giờ VN
-    j = _call("POST", "/v2/report/zns-detail", {"date_from": _shift(day, -1), "date_to": _shift(day, 1),
-                                                "phone_number": ph, "page": 1, "page_size": 100})
-    rows = [r for r in ((j.get("data") or {}).get("list") or []) if _vn(r.get("created_at"))[:10] == day]
-    out = []
-    for i, r in enumerate(rows):
-        st = r.get("status")
-        item = {
-            "id": r.get("id"), "oa": (r.get("from") or {}).get("oa_name") or "",
-            "phone": (r.get("to") or {}).get("phone_number") or ph, "template_id": r.get("template_id"),
-            "template_name": "", "status": st, "status_text": STATUS.get(st, str(st or "")),
-            "ok": st in (2, 4), "note": r.get("note") or "", "error": r.get("reason") or "",
-            "sent_at": _vn(r.get("created_at")), "content": "", "fields": {},
-            # để hiện giống "Chi tiết tin nhắn" của Zenify
-            "oa_id": (r.get("from") or {}).get("oa_id") or "", "source": r.get("source") or "", "price": r.get("price"),
-            "sent_full": _vn(r.get("created_at"), True), "updated_full": "", "campaign": "", "type": "",
-            "tracking_id": "", "template_content": "",
-        }
-        if i < details and item["id"]:
-            try:
-                d = _call("GET", f"/v2/report/zns-detail/{item['id']}").get("data") or {}
-                item["template_name"] = d.get("template_name") or ""
-                item["fields"] = d.get("template_data") if isinstance(d.get("template_data"), dict) else {}
-                item["content"] = _render(d.get("template_content"), item["fields"])
-                item["template_content"] = d.get("template_content") or ""
-                item["campaign"] = d.get("campaign_name") or ""
-                item["type"] = d.get("type") or ""
-                item["tracking_id"] = d.get("tracking_id") or ""
-                item["updated_full"] = _vn(d.get("updated_at"), True) if d.get("updated_at") else ""
-            except ZenifyError:
-                pass
-        item["leave"] = is_leave(item["template_name"])
-        out.append(item)
+    out = [_item(r, ph) for r in _list({"phone_number": ph}, day, max_pages=1)]
+    with ThreadPoolExecutor(6) as ex:
+        list(ex.map(_detail, out[:details]))
     out.sort(key=lambda x: (not x["leave"], x["sent_at"]))
     return out
+
+
+def zns_leave_by_student(stid: str, day: str) -> list:
+    """ZNS báo GV nghỉ trong ngày `day` có mã HV = stid — gửi tới BẤT KỲ SĐT nào (HV, người giám hộ…)."""
+    code = (stid or "").strip().upper()
+    if not code:
+        return []
+    past = day < time.strftime("%Y-%m-%d", time.gmtime(time.time() + VN))
+    key = (LEAVE_TEMPLATES, day)
+    with _DETAIL_LOCK:
+        items = _LEAVE_DAY.get(key) if past else None
+    if items is None:
+        items = [_item(r) for t in LEAVE_TEMPLATES for r in _list({"template_id": t}, day)]
+        with ThreadPoolExecutor(8) as ex:
+            list(ex.map(_detail, items))
+        if past:                          # ngày đã qua: danh sách không đổi → giữ trong RAM
+            with _DETAIL_LOCK:
+                if len(_LEAVE_DAY) > 120:
+                    _LEAVE_DAY.clear()
+                _LEAVE_DAY[key] = items
+    items = [dict(x) for x in items]
+    def sid(f):
+        for k, v in (f or {}).items():
+            if k.lower().replace("_", "") in ("stid", "studentid", "mahv", "mahocvien"):
+                return str(v or "").strip().upper()
+        return ""
+    return sorted((x for x in items if sid(x["fields"]) == code), key=lambda x: x["sent_at"])

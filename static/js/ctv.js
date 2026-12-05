@@ -1379,10 +1379,11 @@ function bindZns(box, uid) {
       try {
         const r = await api('/ican/zns', { query: { uid, day } });
         const gv = chk.dataset.gv || '', leave = r.items.filter(znsIsLeave), match = leave.filter(z => !gv || znsGV(z) === gv);
-        const head = match.length ? `<b class="c-green">${icon('check')} Đã gửi ZNS báo nghỉ cho PH</b>`
+        const other = match.filter(z => z.phone !== r.phone).map(z => z.phone).filter((x, i, A) => A.indexOf(x) === i);
+        const head = match.length ? `<b class="c-green">${icon('check')} Đã gửi ZNS báo nghỉ cho PH</b>${other.length ? ` <span class="small">tới SĐT ${other.map(esc).join(', ')} — khác SĐT HV trên ICL (có thể là người giám hộ)</span>` : ''}`
           : leave.length ? `<b class="c-red">Có ZNS báo nghỉ nhưng không phải GV ${esc(gv)}</b>` : '<b class="c-red">Không thấy ZNS báo nghỉ</b>';
-        out.innerHTML = !r.items.length ? `<div class="zns-none">${icon('alert')} Không thấy ZNS nào gửi tới <b>${esc(r.phone || 'SĐT của HV')}</b> ngày ${fmtDate(day)} (SĐT trên ICL — PH có thể nhận qua SĐT người giám hộ).</div>`
-          : `<p class="small" style="margin:6px 0">${head} · ${r.items.length} ZNS gửi tới ${esc(r.phone)} ngày ${fmtDate(day)}</p>${(match.length ? [...match, ...r.items.filter(z => !match.includes(z))] : r.items).map(znsCard).join('')}`;
+        out.innerHTML = !r.items.length ? `<div class="zns-none">${icon('alert')} Ngày ${fmtDate(day)} không thấy ZNS báo nghỉ nào có mã HV <b>${esc(r.code || '')}</b> (mọi SĐT), cũng không có ZNS nào gửi tới SĐT HV <b>${esc(r.phone || '—')}</b>.</div>`
+          : `<p class="small" style="margin:6px 0">${head} · tìm theo mã HV <b>${esc(r.code || '')}</b> (mọi SĐT) + SĐT HV ${esc(r.phone || '—')} · ${r.items.length} ZNS ngày ${fmtDate(day)}</p>${(match.length ? [...match, ...r.items.filter(z => !match.includes(z))] : r.items).map(znsCard).join('')}`;
         out._items = r.items;
       } catch (err) { out.innerHTML = `<div class="zns-none">${esc(err.message)}</div>`; }
       chk.disabled = false; return;
@@ -1609,7 +1610,7 @@ async function pageHV(v) {
     ], { empty: 'Chưa có đơn hàng' });
     const paintZns = () => {
       tab.innerHTML = !reqs.length ? emptyState('Không có đơn nghỉ GV nào trùng lịch học của HV (14 ngày qua → 45 ngày tới)') : `<div id="hv-zns">
-        <p class="small muted" style="margin:0 0 10px">ZNS báo nghỉ được gửi cho PH ngay <b>ngày GV tạo đơn</b> (không phụ thuộc ngày nghỉ). Bấm kiểm tra để tra Zenify theo SĐT của HV.</p>
+        <p class="small muted" style="margin:0 0 10px">ZNS báo nghỉ được gửi cho PH ngay <b>ngày GV tạo đơn</b> (không phụ thuộc ngày nghỉ). Bấm kiểm tra để tra Zenify theo <b>mã HV</b> (tìm được cả tin gửi tới SĐT người giám hộ) và SĐT của HV.</p>
         ${reqs.map(r => `<div class="zns-req"><div class="zns-rh"><div><b>${esc(r.teacher)}</b> nghỉ ${hvLeaveDays(r)} · ${esc(r.label)}
           <div class="small muted">Đơn #${r.request_id || '—'} · tạo lúc ${r.created ? `${r.created.slice(11, 16)} ${fmtDate(r.created)}` : '—'} · ${r.n} buổi của HV${r.reason ? ' · ' + esc(r.reason.slice(0, 80)) : ''}</div></div>
           ${r.created ? `<button class="btn btn-sm" data-zns="${r.created.slice(0, 10)}" data-gv="${esc(r.teacher || '')}">Kiểm tra ZNS ngày ${fmtDate(r.created).slice(0, 5)}</button>` : ''}</div><div class="zns-out"></div></div>`).join('')}</div>`;

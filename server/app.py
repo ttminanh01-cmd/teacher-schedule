@@ -2402,14 +2402,24 @@ def ican_class(cid: int, u=Depends(icl_user)):
 
 @app.get("/api/ican/zns")
 def ican_zns(uid: int, day: str, u=Depends(icl_user)):
-    """ZNS Zenify gửi tới SĐT của HV trong ngày `day` (ngày GV tạo đơn nghỉ). SĐT lấy từ hồ sơ ICL, không nhận từ client."""
+    """ZNS Zenify trong ngày `day` (ngày GV tạo đơn nghỉ): tin báo nghỉ khớp MÃ HV (mọi SĐT) + mọi tin tới SĐT HV trên ICL.
+    Mã HV / SĐT lấy từ hồ sơ ICL, không nhận từ client."""
     if not zenify.configured():
         err("Chưa cấu hình tài khoản Zenify trên server", 503)
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day or ""):
         err("Ngày không hợp lệ")
     try:
-        phone = ican_admin.student(uid)["profile"]["phone"]
-        return {"phone": zenify.phone84(phone), "day": day, "items": zenify.zns_sent(phone, day)}
+        det = ican_admin.student_detail(uid) or {}
+        phone, code = det.get("userPhone") or "", det.get("username") or ""
+        # 1) theo mã HV: ZNS báo nghỉ gửi tới bất kỳ SĐT nào (hệ thống ưu tiên SĐT người giám hộ)
+        # 2) theo SĐT trên ICL: mọi ZNS khác (nhắc lịch…)
+        by_code = zenify.zns_leave_by_student(code, day)
+        by_phone = zenify.zns_sent(phone, day)
+        seen = {x["id"] for x in by_code}
+        for x in by_code:
+            x["by_code"] = True
+        items = by_code + [x for x in by_phone if x["id"] not in seen]
+        return {"phone": zenify.phone84(phone), "code": code, "day": day, "items": items}
     except (ican_admin.IcanError, zenify.ZenifyError) as e:
         err(str(e), 502)
 
